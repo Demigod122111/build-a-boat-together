@@ -1337,7 +1337,7 @@
 
 .inventoryDock {
   position: absolute;
-  z-index: 2;
+  z-index: 4;
   right: max(16px, env(safe-area-inset-right));
   bottom: max(10px, env(safe-area-inset-bottom));
   left: max(16px, env(safe-area-inset-left));
@@ -4398,6 +4398,15 @@
     gap: 4px;
   }
 
+  .dockButtons > .locationActionToggle:first-child {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .dockButtons > .boatToggle {
+    flex: 0 0 auto;
+  }
+
   .dockButtonLabel,
   .packLabel {
     display: none;
@@ -4450,7 +4459,7 @@
 
 .worldEventBanner {
   position: absolute;
-  z-index: 1;
+  z-index: 3;
   top: calc(max(16px, env(safe-area-inset-top)) + 102px);
   left: 50%;
   display: grid;
@@ -4504,7 +4513,7 @@
 
 .worldEventCollapsed {
   position: absolute;
-  z-index: 1;
+  z-index: 3;
   top: calc(max(16px, env(safe-area-inset-top)) + 102px);
   right: max(16px, env(safe-area-inset-right));
   width: 40px;

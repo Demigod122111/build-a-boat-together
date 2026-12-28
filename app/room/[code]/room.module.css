@@ -37,23 +37,16 @@
 
 .brandIcon {
   display: grid;
-  width: 46px;
-  height: 46px;
+  width: 54px;
+  height: 54px;
+  flex: none;
   place-items: center;
-  border: 2px solid var(--ink);
-  border-radius: 14px;
-  background: var(--sun);
-  box-shadow: 3px 3px 0 var(--ink);
-  transform: rotate(-4deg);
 }
 
-.brandIcon svg {
-  width: 27px;
-  height: 27px;
-  stroke: var(--ink);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 2;
+.brandIcon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .brandName {

@@ -1,13 +1,43 @@
 import type { Metadata } from "next";
-import {
-  MAX_PLAYERS_PER_ROOM,
-  MIN_PLAYERS_TO_START,
-} from "@/lib/room-config";
+import { SITE_DESCRIPTION, SITE_URL } from "@/lib/seo";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Zosenshiyo — Co-op Island Escape Game",
-  description: `A ${MIN_PLAYERS_TO_START}–${MAX_PLAYERS_PER_ROOM} player co-op escape game. Scavenge an island, build one shared boat, and decide together when to launch.`,
+  metadataBase: SITE_URL,
+  title: {
+    default: "Zosenshiyo — Co-op Island Escape Game",
+    template: "%s | Zosenshiyo",
+  },
+  description: SITE_DESCRIPTION,
+  applicationName: "Zosenshiyo",
+  category: "games",
+  alternates: {
+    canonical: "/",
+  },
+  openGraph: {
+    type: "website",
+    siteName: "Zosenshiyo",
+    title: "Zosenshiyo — Co-op Island Escape Game",
+    description: SITE_DESCRIPTION,
+    locale: "en_US",
+    url: "/",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Zosenshiyo — Co-op Island Escape Game",
+    description: SITE_DESCRIPTION,
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

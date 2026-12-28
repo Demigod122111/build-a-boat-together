@@ -7,6 +7,10 @@ import {
   isGameProgress,
   isLaunchResult,
   isChatMessage,
+  isCrewObjectivesState,
+  isCrewProjectState,
+  isScavengeChallenge,
+  isWorldEventProgress,
   MAX_CHAT_HISTORY_MESSAGES,
   MAX_CHAT_MESSAGE_LENGTH,
   isPlayerAvatar,
@@ -20,6 +24,13 @@ import {
   type RoomPlayer,
   type GamePhase,
   type GameProgress,
+  type CrewProjectState,
+  type CrewObjectivesState,
+  type CrewObjectiveProgress,
+  type WorldEventProgress,
+  type ScavengeChallenge,
+  type ScavengeChallengeKind,
+  type WorldEvent,
   type ChatMessage,
   type LaunchResult,
   type RoomState,
@@ -47,6 +58,7 @@ import {
   addInventoryItems,
   countInventoryItem,
   consumeInventoryItems,
+  isInventoryItemId,
   isInventoryRecipeId,
   isLocationItemDrop,
   createInitialPlayerInventory,
@@ -61,10 +73,15 @@ import {
   type LocationItemDrop,
 } from "../lib/inventory";
 import {
+  CREW_OBJECTIVE_DEFINITIONS,
   MAX_PLAYERS_PER_ROOM,
   MIN_PLAYERS_TO_START,
+  GAMEPLAY_CONFIG,
   SURVIVAL_CONFIG,
+  EXHAUSTION_STAMINA_THRESHOLD,
+  getScavengeStaminaCost,
   isSurvivalFood,
+  type CrewObjectiveId,
 } from "../lib/room-config";
 import {
   areIslandLocationsAdjacent,
@@ -118,9 +135,24 @@ interface StoredGameSession {
   progress?: GameProgress;
   launchVotes?: string[];
   launchResult?: LaunchResult | null;
+  startedAt?: number;
+  activeChallenges?: ScavengeChallenge[];
+  crewProject?: CrewProjectState;
+  crewObjectives?: CrewObjectivesState;
+  worldEventProgress?: WorldEventProgress | null;
+  completedWorldEventIds?: string[];
 }
 
-interface NormalizedGameSession extends Omit<StoredGameSession, "players"> {
+interface NormalizedGameSession extends Omit<
+  StoredGameSession,
+  | "players"
+  | "activeChallenges"
+  | "crewProject"
+  | "crewObjectives"
+  | "worldEventProgress"
+  | "completedWorldEventIds"
+  | "startedAt"
+> {
   players: NormalizedGamePlayer[];
   phase: GamePhase;
   seed: number;
@@ -128,6 +160,12 @@ interface NormalizedGameSession extends Omit<StoredGameSession, "players"> {
   progress: GameProgress;
   launchVotes: string[];
   launchResult: LaunchResult | null;
+  startedAt: number;
+  activeChallenges: ScavengeChallenge[];
+  crewProject: CrewProjectState;
+  crewObjectives: CrewObjectivesState;
+  worldEventProgress: WorldEventProgress | null;
+  completedWorldEventIds: string[];
 }
 
 interface StoredGamePlayer extends PlayerProfile {
@@ -559,6 +597,16 @@ export class Room extends DurableObject<Env> {
       return;
     }
 
+    if (hasMessageType(payload.data, "inventory_give")) {
+      await this.touchRoom();
+      if (!isInventoryGiveCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a nearby crew member and valid item quantity.");
+        return;
+      }
+      await this.givePlayerInventoryItem(socket, attachment, payload.data);
+      return;
+    }
+
     if (hasMessageType(payload.data, "inventory_consume")) {
       await this.touchRoom();
       if (!isInventoryConsumeCommand(payload.data)) {
@@ -589,9 +637,66 @@ export class Room extends DurableObject<Env> {
       return;
     }
 
+    if (hasMessageType(payload.data, "location_challenge_resolve")) {
+      await this.touchRoom();
+      if (!isLocationChallengeResolveCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "That scavenging attempt is no longer available.");
+        return;
+      }
+      await this.resolveScavengeChallenge(
+        socket,
+        attachment,
+        payload.data.challengeId,
+      );
+      return;
+    }
+
     if (hasMessageType(payload.data, "location_fish")) {
       await this.touchRoom();
       await this.fishAtLocation(socket, attachment);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "crew_project_contribute")) {
+      await this.touchRoom();
+      if (!isCrewProjectContributionCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a project material to contribute.");
+        return;
+      }
+      await this.contributeToCrewProject(
+        socket,
+        attachment,
+        payload.data.itemId,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "crew_objective_contribute")) {
+      await this.touchRoom();
+      if (!isCrewObjectiveContributionCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid objective and material.");
+        return;
+      }
+      await this.contributeToCrewObjective(
+        socket,
+        attachment,
+        payload.data.objectiveId,
+        payload.data.itemId,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "world_event_contribute")) {
+      await this.touchRoom();
+      if (!isWorldEventContributionCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid event supply.");
+        return;
+      }
+      await this.contributeToWorldEvent(
+        socket,
+        attachment,
+        payload.data.itemId,
+      );
       return;
     }
 
@@ -775,7 +880,16 @@ export class Room extends DurableObject<Env> {
       await this.ctx.storage.put("expiresAt", expiresAt);
     }
 
+    const session = await this.getGameSession();
+    const worldEventChanged =
+      session.started &&
+      session.phase === "active" &&
+      getActiveWorldEvent(session.seed, session.startedAt, now - 1)?.id !==
+        getActiveWorldEvent(session.seed, session.startedAt, now)?.id;
     await this.processSurvivalDeadlines(now);
+    if (worldEventChanged) {
+      await this.broadcastRoomState();
+    }
     await this.scheduleNextAlarm(expiresAt);
   }
 
@@ -886,6 +1000,12 @@ export class Room extends DurableObject<Env> {
       progress: createInitialGameProgress(),
       launchVotes: [],
       launchResult: null,
+      startedAt: Date.now(),
+      activeChallenges: [],
+      crewProject: createInitialCrewProject(),
+      crewObjectives: createInitialCrewObjectives(seed),
+      worldEventProgress: null,
+      completedWorldEventIds: [],
       players,
     } satisfies StoredGameSession;
     const startingInventories = new Map<string, PlayerInventory>();
@@ -1054,6 +1174,12 @@ export class Room extends DurableObject<Env> {
       progress: createInitialGameProgress(),
       launchVotes: [],
       launchResult: null,
+      startedAt: Date.now(),
+      activeChallenges: [],
+      crewProject: createInitialCrewProject(),
+      crewObjectives: createInitialCrewObjectives(seed),
+      worldEventProgress: null,
+      completedWorldEventIds: [],
       players: session.players.map((player) => ({
         ...player,
         locationId: DEFAULT_ISLAND_LOCATION_ID,
@@ -1207,7 +1333,7 @@ export class Room extends DurableObject<Env> {
             health,
             stamina,
             nextHealthLossAt:
-              stamina > 0
+              stamina >= EXHAUSTION_STAMINA_THRESHOLD
                 ? null
                 : entry.nextHealthLossAt ??
                   Date.now() + SURVIVAL_CONFIG.exhaustionDamageIntervalMs,
@@ -1292,7 +1418,7 @@ export class Room extends DurableObject<Env> {
             locationId,
             stamina,
             nextHealthLossAt:
-              stamina === 0
+              stamina < EXHAUSTION_STAMINA_THRESHOLD
                 ? now + SURVIVAL_CONFIG.exhaustionDamageIntervalMs
                 : null,
           }
@@ -1302,6 +1428,9 @@ export class Room extends DurableObject<Env> {
     await this.ctx.storage.put("gameSession", {
       ...session,
       players,
+      activeChallenges: session.activeChallenges.filter(
+        (challenge) => challenge.clientId !== attachment.clientId,
+      ),
       progress: recordGameAction(session.progress, locationId),
     } satisfies StoredGameSession);
     await this.touchRoom();
@@ -1417,6 +1546,122 @@ export class Room extends DurableObject<Env> {
     );
   }
 
+  private async givePlayerInventoryItem(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    command: {
+      type: "inventory_give";
+      slotIndex: number;
+      quantity: number;
+      targetClientId: string;
+    },
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+    if (command.targetClientId === player.clientId) {
+      this.sendRoomError(socket, attachment, "Choose another crew member.");
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const target = session.players.find(
+      (entry) => entry.clientId === command.targetClientId,
+    );
+    const targetSocket = target
+      ? this.getSocketForClient(target.clientId)
+      : null;
+    if (
+      !target ||
+      !targetSocket ||
+      targetSocket.readyState !== WebSocket.OPEN ||
+      target.health <= 0 ||
+      target.respawnAt !== null
+    ) {
+      this.sendRoomError(socket, attachment, "That crew member is not available to receive items.");
+      return;
+    }
+    if (
+      (target.locationId ?? DEFAULT_ISLAND_LOCATION_ID) !==
+      (player.locationId ?? DEFAULT_ISLAND_LOCATION_ID)
+    ) {
+      this.sendRoomError(socket, attachment, "You must be together to hand off items.");
+      return;
+    }
+
+    const targetAttachmentValue: unknown = targetSocket.deserializeAttachment();
+    if (!isConnectionAttachment(targetAttachmentValue)) {
+      this.sendRoomError(socket, attachment, "That crew member's connection is not ready.");
+      return;
+    }
+
+    const sourceInventory = await this.getPlayerInventory(player.clientId);
+    const sourceSlot = sourceInventory.slots[command.slotIndex];
+    if (!sourceSlot || sourceSlot.quantity < command.quantity) {
+      this.sendRoomError(socket, attachment, "That item is no longer in your pack.");
+      return;
+    }
+    const nextSource = removeInventorySlotQuantity(
+      sourceInventory,
+      command.slotIndex,
+      command.quantity,
+    );
+    if (!nextSource) {
+      this.sendRoomError(socket, attachment, "Choose a valid item quantity.");
+      return;
+    }
+
+    const targetInventory = await this.getPlayerInventory(target.clientId);
+    const addition = addInventoryItems(
+      targetInventory,
+      sourceSlot.itemId,
+      command.quantity,
+    );
+    if (addition.remaining > 0) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `${target.name}'s pack does not have enough room for that handoff.`,
+      );
+      return;
+    }
+
+    const locationId = player.locationId ?? DEFAULT_ISLAND_LOCATION_ID;
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        nextSource,
+      );
+      await transaction.put(
+        this.getInventoryStorageKey(target.clientId),
+        addition.inventory,
+      );
+      await transaction.put("gameSession", {
+        ...session,
+        progress: recordGameAction(session.progress, locationId),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, nextSource);
+    this.sendInventoryState(
+      targetSocket,
+      targetAttachmentValue,
+      addition.inventory,
+    );
+    await this.broadcastRoomState();
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      `Handed ${command.quantity} × ${INVENTORY_ITEMS[sourceSlot.itemId].name} to ${target.name}.`,
+    );
+    this.sendGameActionResult(
+      targetSocket,
+      targetAttachmentValue,
+      `${player.name} handed you ${command.quantity} × ${INVENTORY_ITEMS[sourceSlot.itemId].name}.`,
+    );
+  }
+
   private async pickUpLocationItem(
     socket: WebSocket,
     attachment: ConnectionAttachment,
@@ -1512,12 +1757,37 @@ export class Room extends DurableObject<Env> {
     }
 
     const session = await this.getGameSession();
-    const random = createSessionRandom(session.rngState);
-    const found = rollSearchLoot(locationId, random.next);
-    const complication = rollSearchComplication(random.next);
-    const inventory = await this.getPlayerInventory(player.clientId);
-    const addition = addInventoryItems(inventory, found.itemId, found.quantity);
     const now = Date.now();
+    const activeChallenges = session.activeChallenges.filter(
+      (challenge) => challenge.expiresAt >= now,
+    );
+    if (activeChallenges.some((challenge) => challenge.clientId === player.clientId)) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Finish your current scavenging attempt before searching again.",
+      );
+      return;
+    }
+
+    const random = createSessionRandom(session.rngState);
+    const targetAt =
+      now +
+      GAMEPLAY_CONFIG.scavenging.challengeTargetMinOffsetMs +
+      Math.floor(
+        random.next() * GAMEPLAY_CONFIG.scavenging.challengeTargetRangeMs,
+      );
+    const challenge: ScavengeChallenge = {
+      challengeId: crypto.randomUUID(),
+      clientId: player.clientId,
+      locationId,
+      kind: getScavengeChallengeKind(locationId),
+      startedAt: now,
+      targetAt,
+      expiresAt:
+        now + GAMEPLAY_CONFIG.scavenging.challengeDurationMs,
+      windowMs: GAMEPLAY_CONFIG.scavenging.challengeWindowMs,
+    };
     const stamina = player.stamina - SURVIVAL_CONFIG.searchStaminaCost;
     const players = session.players.map((entry) =>
       entry.clientId === player.clientId
@@ -1525,70 +1795,560 @@ export class Room extends DurableObject<Env> {
             ...entry,
             stamina,
             nextHealthLossAt:
-              stamina === 0
+              stamina < EXHAUSTION_STAMINA_THRESHOLD
                 ? now + SURVIVAL_CONFIG.exhaustionDamageIntervalMs
                 : null,
           }
         : entry,
     );
-    const locationDrops = await this.getLocationDrops();
-    const nextDrops =
-      addition.remaining > 0
-        ? addLocationDrops(locationDrops, {
-            locationId,
-            itemId: found.itemId,
-            quantity: addition.remaining,
-            droppedBy: player.name,
-          })
-        : locationDrops;
-    if (!nextDrops) {
-      this.sendRoomError(
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put("gameSession", {
+        ...session,
+        players,
+        activeChallenges: [...activeChallenges, challenge],
+        rngState: random.state,
+      } satisfies StoredGameSession);
+      await transaction.put(
+        this.getActionCooldownKey(player.clientId, "search", locationId),
+        now + ACTION_COOLDOWN_DURATIONS_MS.search,
+      );
+    });
+    await this.touchRoom();
+    await this.broadcastRoomState();
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      "A supply is in reach. Time your grab when the marker crosses the bright band.",
+    );
+  }
+
+  private async resolveScavengeChallenge(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    challengeId: string,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+    const session = await this.getGameSession();
+    const challenge = session.activeChallenges.find(
+      (entry) =>
+        entry.clientId === player.clientId &&
+        entry.challengeId === challengeId,
+    );
+    if (!challenge) {
+      this.sendRoomError(socket, attachment, "That scavenging attempt has expired.");
+      return;
+    }
+
+    const now = Date.now();
+    const challengeConfig = GAMEPLAY_CONFIG.scavenging;
+    const loops =
+      challenge.expiresAt - challenge.startedAt ===
+      challengeConfig.challengeDurationMs
+        ? challengeConfig.challengeLoopCount
+        : 1;
+    const nearestLoop = Math.round(
+      (now - challenge.targetAt) / challengeConfig.challengeLoopDurationMs,
+    );
+    const targetLoopIsValid = nearestLoop >= 0 && nearestLoop < loops;
+    const nearestTargetAt =
+      challenge.targetAt +
+      Math.max(0, Math.min(loops - 1, nearestLoop)) *
+        challengeConfig.challengeLoopDurationMs;
+    const timingDifference = targetLoopIsValid
+      ? Math.abs(now - nearestTargetAt)
+      : Number.POSITIVE_INFINITY;
+    const success =
+      now <= challenge.expiresAt &&
+      timingDifference <= challenge.windowMs / 2;
+    const activeChallenges = session.activeChallenges.filter(
+      (entry) => entry.challengeId !== challenge.challengeId,
+    );
+    const locationId = challenge.locationId;
+    if (!success) {
+      const searchStaminaCost = getScavengeStaminaCost("miss");
+      await this.ctx.storage.put("gameSession", {
+        ...session,
+        activeChallenges,
+        progress: recordGameAction(session.progress, locationId, {
+          searches: 1,
+        }),
+      } satisfies StoredGameSession);
+      await this.broadcastRoomState();
+      this.sendGameActionResult(
         socket,
         attachment,
-        "The shared pile here is full. Pick up some items before searching again.",
+        `The opening passed; no loot. ${searchStaminaCost} stamina spent. The next search will take a fresh look.`,
       );
       return;
     }
 
+    const perfect =
+      timingDifference <=
+      GAMEPLAY_CONFIG.scavenging.challengePerfectWindowMs / 2;
+    const bonus =
+      timingDifference <=
+      GAMEPLAY_CONFIG.scavenging.challengeBonusWindowMs / 2;
+    const searchStaminaCost = getScavengeStaminaCost(
+      perfect ? "perfect" : bonus ? "bonus" : "normal",
+    );
+    const staminaRefund =
+      SURVIVAL_CONFIG.searchStaminaCost - searchStaminaCost;
+    const players = staminaRefund > 0
+      ? session.players.map((entry) => {
+          if (entry.clientId !== player.clientId) {
+            return entry;
+          }
+          const stamina = Math.min(
+            SURVIVAL_CONFIG.maxStamina,
+            player.stamina + staminaRefund,
+          );
+          return {
+            ...entry,
+            stamina,
+            nextHealthLossAt:
+              stamina >= EXHAUSTION_STAMINA_THRESHOLD
+                ? null
+                : entry.nextHealthLossAt,
+          };
+        })
+      : session.players;
+    const random = createSessionRandom(session.rngState);
+    const found = rollSearchLoot(locationId, random.next);
+    const extraQuantity = perfect
+      ? GAMEPLAY_CONFIG.scavenging.challengePerfectQuantity
+      : bonus
+        ? GAMEPLAY_CONFIG.scavenging.challengeBonusQuantity
+        : 0;
+    const worldEvent = getActiveWorldEvent(
+      session.seed,
+      session.startedAt,
+      now,
+    );
+    const crewObjectives: CrewObjectivesState = {
+      objectives: session.crewObjectives.objectives.map((objective) => {
+        const definition = CREW_OBJECTIVE_DEFINITIONS[objective.id];
+        if (
+          definition.locationId !== locationId ||
+          objective.scoutedBy.includes(player.clientId)
+        ) {
+          return objective;
+        }
+        const scoutedBy = [...objective.scoutedBy, player.clientId];
+        const materialsCompleted = Object.entries(
+          definition.requirements,
+        ).every(
+          ([itemId, quantity]) =>
+            objective.contributions[itemId as InventoryItemId] === quantity,
+        );
+        return {
+          ...objective,
+          scoutedBy,
+          completed: materialsCompleted,
+        };
+      }),
+    };
+    const activeEventProgress =
+      worldEvent?.locationId === locationId
+        ? session.worldEventProgress?.eventId === worldEvent.id
+          ? session.worldEventProgress
+          : createInitialWorldEventProgress(worldEvent.id)
+        : null;
+    const worldEventProgress =
+      worldEvent && activeEventProgress
+        ? {
+            ...activeEventProgress,
+            scoutedBy: activeEventProgress.scoutedBy.includes(player.clientId)
+              ? activeEventProgress.scoutedBy
+              : [...activeEventProgress.scoutedBy, player.clientId],
+            completed: activeEventProgress.suppliedBy.length > 0,
+          }
+        : session.worldEventProgress;
+    const eventTaskCompleted =
+      worldEvent?.locationId === locationId &&
+      worldEventProgress?.eventId === worldEvent.id &&
+      worldEventProgress.completed;
+    const completedWorldEventIds =
+      eventTaskCompleted &&
+      worldEvent &&
+      !session.completedWorldEventIds.includes(worldEvent.id)
+        ? [...session.completedWorldEventIds, worldEvent.id]
+        : session.completedWorldEventIds;
+    const rewards = [
+      {
+        itemId: found.itemId,
+        quantity: found.quantity + extraQuantity,
+      },
+      ...(worldEvent?.locationId === locationId
+        ? [{ itemId: worldEvent.bonusItemId, quantity: 1 }]
+        : []),
+    ];
+    const complication = perfect ? null : rollSearchComplication(random.next);
+    const inventory = await this.getPlayerInventory(player.clientId);
+    let updatedInventory = inventory;
+    let nextDrops = await this.getLocationDrops();
+    let packedQuantity = 0;
+    let spilledQuantity = 0;
+    let totalQuantity = 0;
+    for (const reward of rewards) {
+      const addition = addInventoryItems(
+        updatedInventory,
+        reward.itemId,
+        reward.quantity,
+      );
+      updatedInventory = addition.inventory;
+      packedQuantity += addition.added;
+      spilledQuantity += addition.remaining;
+      totalQuantity += reward.quantity;
+      if (addition.remaining > 0) {
+        const updatedDrops = addLocationDrops(nextDrops, {
+            locationId,
+            itemId: reward.itemId,
+            quantity: addition.remaining,
+            droppedBy: player.name,
+          });
+        if (!updatedDrops) {
+          this.sendRoomError(
+            socket,
+            attachment,
+            "The shared pile here is full. Pick up some items before scavenging again.",
+          );
+          return;
+        }
+        nextDrops = updatedDrops;
+      }
+    }
+
     await this.ctx.storage.transaction(async (transaction) => {
-      if (addition.added > 0) {
+      if (updatedInventory !== inventory) {
         await transaction.put(
           this.getInventoryStorageKey(player.clientId),
-          addition.inventory,
+          updatedInventory,
         );
       }
-      if (addition.remaining > 0) {
+      if (spilledQuantity > 0) {
         await transaction.put(LOCATION_DROPS_STORAGE_KEY, nextDrops);
       }
       await transaction.put("gameSession", {
         ...session,
         players,
+        activeChallenges,
         rngState: random.state,
+        crewObjectives,
+        worldEventProgress,
+        completedWorldEventIds,
         progress: recordGameAction(session.progress, locationId, {
           searches: 1,
-          itemsFound: found.quantity,
+          itemsFound: totalQuantity,
           complication: complication !== null,
         }),
       } satisfies StoredGameSession);
-      await transaction.put(
-        this.getActionCooldownKey(player.clientId, "search", locationId),
-        Date.now() + ACTION_COOLDOWN_DURATIONS_MS.search,
-      );
     });
     await this.touchRoom();
-    this.sendInventoryState(socket, attachment, addition.inventory);
+    this.sendInventoryState(socket, attachment, updatedInventory);
     await this.broadcastRoomState();
-    const itemName = INVENTORY_ITEMS[found.itemId].name;
-    const packed = addition.added
-      ? `Added ${addition.added} to your pack.`
+    const packed = packedQuantity
+      ? `Added ${packedQuantity} to your pack.`
       : "Your pack was full, so it was left here for the crew.";
-    const spilled = addition.remaining
-      ? ` ${addition.remaining} more are in the shared pile.`
+    const spilled = spilledQuantity
+      ? ` ${spilledQuantity} more are in the shared pile.`
       : "";
+    const rewardSummary = rewards
+      .map(
+        (reward) =>
+          `${reward.quantity} × ${INVENTORY_ITEMS[reward.itemId].name}`,
+      )
+      .join(" and ");
+    const resultLabel = perfect
+      ? "Perfect salvage"
+      : bonus
+        ? "Great find"
+        : "Good find";
     this.sendGameActionResult(
       socket,
       attachment,
-      `Found ${found.quantity} × ${itemName}. ${packed}${spilled}${complication ? ` ${complication}` : ""}`,
+      `${resultLabel} (${searchStaminaCost} stamina spent): ${rewardSummary}. ${packed}${spilled}${worldEvent?.locationId === locationId ? ` ${worldEvent.title} supplied an extra item.` : ""}${eventTaskCompleted ? ` ${worldEvent?.title} crew task complete (+${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}% escape chance).` : ""}${complication ? ` ${complication}` : ""}`,
+    );
+  }
+
+  private async contributeToCrewProject(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    itemId: InventoryItemId,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+    const session = await this.getGameSession();
+    const requirements = GAMEPLAY_CONFIG.crewProject.requirements;
+    if (!Object.prototype.hasOwnProperty.call(requirements, itemId)) {
+      this.sendRoomError(socket, attachment, "That item is not needed for the crew project.");
+      return;
+    }
+    if (session.crewProject.completed) {
+      this.sendRoomError(socket, attachment, "The crew project is already complete.");
+      return;
+    }
+
+    const required = requirements[itemId as keyof typeof requirements];
+    const alreadyContributed = session.crewProject.contributions[itemId] ?? 0;
+    const remaining = required - alreadyContributed;
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const quantity = Math.min(remaining, countInventoryItem(inventory, itemId));
+    if (quantity <= 0) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `You need ${INVENTORY_ITEMS[itemId].name} to contribute.`,
+      );
+      return;
+    }
+
+    const nextInventory = consumeInventoryItems(inventory, [
+      { itemId, quantity },
+    ]);
+    if (!nextInventory) {
+      this.sendRoomError(socket, attachment, "Those materials are no longer in your pack.");
+      return;
+    }
+    const contributions = {
+      ...session.crewProject.contributions,
+      [itemId]: alreadyContributed + quantity,
+    };
+    const completed = Object.entries(requirements).every(
+      ([requiredItemId, requiredQuantity]) =>
+        contributions[requiredItemId as InventoryItemId] === requiredQuantity,
+    );
+    const crewProject: CrewProjectState = {
+      contributions,
+      contributors: session.crewProject.contributors.includes(player.clientId)
+        ? session.crewProject.contributors
+        : [...session.crewProject.contributors, player.clientId],
+      completed,
+    };
+    const locationId = player.locationId ?? DEFAULT_ISLAND_LOCATION_ID;
+
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        nextInventory,
+      );
+      await transaction.put("gameSession", {
+        ...session,
+        crewProject,
+        progress: recordGameAction(session.progress, locationId),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, nextInventory);
+    await this.broadcastRoomState();
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      completed
+        ? `The rescue beacon is ready! The crew gains a +${GAMEPLAY_CONFIG.crewProject.escapeBonus}% escape bonus.`
+        : `Contributed ${quantity} × ${INVENTORY_ITEMS[itemId].name} to the rescue beacon.`,
+    );
+  }
+
+  private async contributeToCrewObjective(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    objectiveId: CrewObjectiveId,
+    itemId: InventoryItemId,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const objective = session.crewObjectives.objectives.find(
+      (entry) => entry.id === objectiveId,
+    );
+    if (!objective) {
+      this.sendRoomError(socket, attachment, "That crew objective is unavailable.");
+      return;
+    }
+    if (objective.completed) {
+      this.sendRoomError(socket, attachment, "That crew objective is already complete.");
+      return;
+    }
+
+    const requirements = CREW_OBJECTIVE_DEFINITIONS[objectiveId].requirements;
+    const required = Object.entries(requirements).find(
+      ([requiredItemId]) => requiredItemId === itemId,
+    )?.[1];
+    if (required === undefined) {
+      this.sendRoomError(socket, attachment, "That material is not needed for this objective.");
+      return;
+    }
+    const alreadyContributed = objective.contributions[itemId] ?? 0;
+    const remaining = required - alreadyContributed;
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const quantity = Math.min(remaining, countInventoryItem(inventory, itemId));
+    if (quantity <= 0) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `You need ${INVENTORY_ITEMS[itemId].name} to contribute.`,
+      );
+      return;
+    }
+
+    const nextInventory = consumeInventoryItems(inventory, [
+      { itemId, quantity },
+    ]);
+    if (!nextInventory) {
+      this.sendRoomError(socket, attachment, "Those materials are no longer in your pack.");
+      return;
+    }
+
+    const contributions = {
+      ...objective.contributions,
+      [itemId]: alreadyContributed + quantity,
+    };
+    const scoutCompleted = objective.scoutedBy.length > 0;
+    const materialsCompleted = Object.entries(requirements).every(
+      ([requiredItemId, requiredQuantity]) =>
+        contributions[requiredItemId as InventoryItemId] === requiredQuantity,
+    );
+    const updatedObjective: CrewObjectiveProgress = {
+      ...objective,
+      contributions,
+      contributors: objective.contributors.includes(player.clientId)
+        ? objective.contributors
+        : [...objective.contributors, player.clientId],
+      completed: scoutCompleted && materialsCompleted,
+    };
+    const crewObjectives: CrewObjectivesState = {
+      objectives: session.crewObjectives.objectives.map((entry) =>
+        entry.id === objectiveId ? updatedObjective : entry,
+      ),
+    };
+
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        nextInventory,
+      );
+      await transaction.put("gameSession", {
+        ...session,
+        crewObjectives,
+        progress: recordGameAction(
+          session.progress,
+          player.locationId ?? DEFAULT_ISLAND_LOCATION_ID,
+        ),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, nextInventory);
+    await this.broadcastRoomState();
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      updatedObjective.completed
+        ? `${CREW_OBJECTIVE_DEFINITIONS[objectiveId].title} complete. The crew gains +${GAMEPLAY_CONFIG.crewObjectives.escapeBonus}% escape chance.`
+        : `Contributed ${quantity} × ${INVENTORY_ITEMS[itemId].name} to ${CREW_OBJECTIVE_DEFINITIONS[objectiveId].title}.`,
+    );
+  }
+
+  private async contributeToWorldEvent(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    itemId: InventoryItemId,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const now = Date.now();
+    const event = getActiveWorldEvent(session.seed, session.startedAt, now);
+    if (!event) {
+      this.sendRoomError(socket, attachment, "That island event has ended.");
+      return;
+    }
+    if (
+      (player.locationId ?? DEFAULT_ISLAND_LOCATION_ID) !== event.locationId
+    ) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `Bring event supplies to ${getIslandLocation(event.locationId).name}.`,
+      );
+      return;
+    }
+    if (itemId !== event.supportItemId) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `This event needs ${INVENTORY_ITEMS[event.supportItemId].name}.`,
+      );
+      return;
+    }
+
+    const eventProgress =
+      session.worldEventProgress?.eventId === event.id
+        ? session.worldEventProgress
+        : createInitialWorldEventProgress(event.id);
+    if (eventProgress.suppliedBy.length > 0) {
+      this.sendRoomError(socket, attachment, "The crew has already supplied this event.");
+      return;
+    }
+
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const nextInventory = consumeInventoryItems(inventory, [
+      { itemId, quantity: 1 },
+    ]);
+    if (!nextInventory) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `You need ${INVENTORY_ITEMS[itemId].name} to contribute.`,
+      );
+      return;
+    }
+
+    const suppliedBy = [player.clientId];
+    const completed = eventProgress.scoutedBy.length > 0;
+    const nextEventProgress: WorldEventProgress = {
+      ...eventProgress,
+      suppliedBy,
+      completed,
+    };
+    const completedWorldEventIds =
+      completed && !session.completedWorldEventIds.includes(event.id)
+        ? [...session.completedWorldEventIds, event.id]
+        : session.completedWorldEventIds;
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        nextInventory,
+      );
+      await transaction.put("gameSession", {
+        ...session,
+        worldEventProgress: nextEventProgress,
+        completedWorldEventIds,
+        progress: recordGameAction(
+          session.progress,
+          player.locationId ?? DEFAULT_ISLAND_LOCATION_ID,
+        ),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, nextInventory);
+    await this.broadcastRoomState();
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      completed
+        ? `${event.title} complete. The crew gains +${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}% escape chance.`
+        : `Supplied ${event.title}. Scout the site with a successful search to finish the crew task.`,
     );
   }
 
@@ -2578,6 +3338,12 @@ export class Room extends DurableObject<Env> {
         progress: createInitialGameProgress(),
         launchVotes: [],
         launchResult: null,
+        startedAt: started ? Date.now() : 0,
+        activeChallenges: [],
+        crewProject: createInitialCrewProject(),
+        crewObjectives: createInitialCrewObjectives(0),
+        worldEventProgress: null,
+        completedWorldEventIds: [],
       };
     }
     if (!isStoredGameSession(stored)) {
@@ -2593,7 +3359,7 @@ export class Room extends DurableObject<Env> {
           ? null
           : player.respawnAt ?? now + SURVIVAL_CONFIG.respawnDelayMs;
       const nextHealthLossAt =
-        health > 0 && stamina === 0
+        health > 0 && stamina < EXHAUSTION_STAMINA_THRESHOLD
           ? player.nextHealthLossAt ??
             now + SURVIVAL_CONFIG.exhaustionDamageIntervalMs
           : null;
@@ -2616,6 +3382,13 @@ export class Room extends DurableObject<Env> {
       progress: stored.progress ?? createInitialGameProgress(),
       launchVotes: stored.launchVotes ?? [],
       launchResult: stored.launchResult ?? null,
+      startedAt: stored.startedAt ?? (stored.started ? now : 0),
+      activeChallenges: stored.activeChallenges ?? [],
+      crewProject: stored.crewProject ?? createInitialCrewProject(),
+      crewObjectives:
+        stored.crewObjectives ?? createInitialCrewObjectives(seed),
+      worldEventProgress: stored.worldEventProgress ?? null,
+      completedWorldEventIds: stored.completedWorldEventIds ?? [],
     };
     const playerSurvivalWasNormalized = stored.players.some(
       (player, index) =>
@@ -2631,6 +3404,12 @@ export class Room extends DurableObject<Env> {
       stored.progress === undefined ||
       stored.launchVotes === undefined ||
       stored.launchResult === undefined ||
+      stored.startedAt === undefined ||
+      stored.activeChallenges === undefined ||
+      stored.crewProject === undefined ||
+      stored.crewObjectives === undefined ||
+      stored.worldEventProgress === undefined ||
+      stored.completedWorldEventIds === undefined ||
       playerSurvivalWasNormalized
     ) {
       await this.ctx.storage.put("gameSession", normalized);
@@ -2651,19 +3430,22 @@ export class Room extends DurableObject<Env> {
   private async scheduleNextAlarm(expiresAt: number): Promise<void> {
     const session = await this.getGameSession();
     const deadlines = session.started && session.phase === "active"
-      ? session.players.flatMap((player) => {
+      ? [
+          ...session.players.flatMap((player) => {
           if (player.health === 0 && player.respawnAt !== null) {
             return [player.respawnAt];
           }
           if (
             player.health > 0 &&
-            player.stamina === 0 &&
+            player.stamina < EXHAUSTION_STAMINA_THRESHOLD &&
             player.nextHealthLossAt !== null
           ) {
             return [player.nextHealthLossAt];
           }
           return [];
-        })
+          }),
+          getNextWorldEventBoundary(session.startedAt, Date.now()),
+        ]
       : [];
     await this.ctx.storage.setAlarm(Math.min(expiresAt, ...deadlines));
   }
@@ -2698,7 +3480,7 @@ export class Room extends DurableObject<Env> {
 
       if (
         player.health <= 0 ||
-        player.stamina > 0 ||
+        player.stamina >= EXHAUSTION_STAMINA_THRESHOLD ||
         player.nextHealthLossAt === null ||
         player.nextHealthLossAt > now
       ) {
@@ -2748,12 +3530,14 @@ export class Room extends DurableObject<Env> {
       }
 
       const inventory = await this.getPlayerInventory(previous.clientId);
+      let playerDrops = locationDrops;
+      let canDropInventory = true;
       for (const slot of inventory.slots) {
         if (!slot) {
           continue;
         }
         const nextDrops = addLocationDrops(
-          locationDrops,
+          playerDrops,
           {
             locationId: previous.locationId ?? locationId,
             itemId: slot.itemId,
@@ -2763,19 +3547,29 @@ export class Room extends DurableObject<Env> {
           MAX_DEATH_LOCATION_DROPS,
         );
         if (!nextDrops) {
-          throw new Error("The shared item piles are full; cannot drop a player's inventory.");
+          canDropInventory = false;
+          break;
         }
-        locationDrops = nextDrops;
-        dropsChanged = true;
+        playerDrops = nextDrops;
       }
-      inventoriesToClear.push({
-        clientId: previous.clientId,
-        inventory: {
-          revision: inventory.revision + 1,
-          slots: createInitialPlayerInventory().slots,
-        },
-      });
-      messages.push(`${previous.name} ran out of strength and dropped their pack.`);
+      if (canDropInventory) {
+        locationDrops = playerDrops;
+        if (inventory.slots.some(Boolean)) {
+          dropsChanged = true;
+        }
+        inventoriesToClear.push({
+          clientId: previous.clientId,
+          inventory: {
+            revision: inventory.revision + 1,
+            slots: createInitialPlayerInventory().slots,
+          },
+        });
+        messages.push(`${previous.name} ran out of strength and dropped their pack.`);
+      } else {
+        messages.push(
+          `${previous.name} recovered their pack because the shared item piles were full.`,
+        );
+      }
     }
 
     if (!playersChanged) {
@@ -2941,6 +3735,15 @@ export class Room extends DurableObject<Env> {
     }
 
     const boat = await this.getBoatState();
+    const now = Date.now();
+    const worldEvent = session.started
+      ? getActiveWorldEvent(session.seed, session.startedAt, now)
+      : null;
+    const worldEventProgress = worldEvent
+      ? session.worldEventProgress?.eventId === worldEvent.id
+        ? session.worldEventProgress
+        : createInitialWorldEventProgress(worldEvent.id)
+      : null;
     return {
       players,
       hostClientId,
@@ -2957,6 +3760,13 @@ export class Room extends DurableObject<Env> {
               progress: session.progress,
               launchVotes: session.launchVotes,
               launchReadiness: await this.getLaunchReadiness(session, boat),
+              activeChallenges: session.activeChallenges.filter(
+                (challenge) => challenge.expiresAt >= now,
+              ),
+              worldEvent,
+              worldEventProgress,
+              crewProject: session.crewProject,
+              crewObjectives: session.crewObjectives,
               ...(session.launchResult
                 ? { launchResult: session.launchResult }
                 : {}),
@@ -2982,7 +3792,26 @@ export class Room extends DurableObject<Env> {
     }
 
     const baseEscapeChance = calculateBoatAssessment(boat).escapeChance;
-    const supplyBonus = Math.min(10, spareSupplies);
+    const completedObjectives = session.crewObjectives.objectives.filter(
+      (objective) => objective.completed,
+    ).length;
+    const completedEventBonus = Math.min(
+      GAMEPLAY_CONFIG.worldEvents.maxTaskBonuses,
+      session.completedWorldEventIds.length *
+        GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus,
+    );
+    const cooperativeBonus = Math.min(
+      GAMEPLAY_CONFIG.crewObjectives.maxCooperativeEscapeBonus,
+      completedObjectives *
+        GAMEPLAY_CONFIG.crewObjectives.escapeBonus +
+        completedEventBonus,
+    );
+    const supplyBonus =
+      Math.min(10, spareSupplies) +
+      (session.crewProject.completed
+        ? GAMEPLAY_CONFIG.crewProject.escapeBonus
+        : 0) +
+      cooperativeBonus;
     const complicationPenalty = Math.min(
       12,
       session.progress.complications * 3,
@@ -3114,6 +3943,35 @@ function isInventoryDropCommand(
   );
 }
 
+function isInventoryGiveCommand(
+  value: unknown,
+): value is {
+  type: "inventory_give";
+  slotIndex: number;
+  quantity: number;
+  targetClientId: string;
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "inventory_give") &&
+    "slotIndex" in value &&
+    typeof value.slotIndex === "number" &&
+    Number.isInteger(value.slotIndex) &&
+    value.slotIndex >= 0 &&
+    value.slotIndex < INVENTORY_SLOT_COUNT &&
+    "quantity" in value &&
+    typeof value.quantity === "number" &&
+    Number.isInteger(value.quantity) &&
+    value.quantity > 0 &&
+    value.quantity <= 99 &&
+    "targetClientId" in value &&
+    typeof value.targetClientId === "string" &&
+    value.targetClientId.length > 0 &&
+    value.targetClientId.length <= 128
+  );
+}
+
 function isInventoryConsumeCommand(
   value: unknown,
 ): value is { type: "inventory_consume"; slotIndex: number } {
@@ -3140,6 +3998,66 @@ function isLocationPickupCommand(
     typeof value.dropId === "string" &&
     value.dropId.length > 0 &&
     value.dropId.length <= 128
+  );
+}
+
+function isLocationChallengeResolveCommand(
+  value: unknown,
+): value is { type: "location_challenge_resolve"; challengeId: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "location_challenge_resolve") &&
+    "challengeId" in value &&
+    typeof value.challengeId === "string" &&
+    value.challengeId.length > 0 &&
+    value.challengeId.length <= 128
+  );
+}
+
+function isCrewProjectContributionCommand(
+  value: unknown,
+): value is { type: "crew_project_contribute"; itemId: InventoryItemId } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "crew_project_contribute") &&
+    "itemId" in value &&
+    isInventoryItemId(value.itemId)
+  );
+}
+
+function isCrewObjectiveContributionCommand(
+  value: unknown,
+): value is {
+  type: "crew_objective_contribute";
+  objectiveId: CrewObjectiveId;
+  itemId: InventoryItemId;
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "crew_objective_contribute") &&
+    "objectiveId" in value &&
+    typeof value.objectiveId === "string" &&
+    Object.prototype.hasOwnProperty.call(
+      CREW_OBJECTIVE_DEFINITIONS,
+      value.objectiveId,
+    ) &&
+    "itemId" in value &&
+    isInventoryItemId(value.itemId)
+  );
+}
+
+function isWorldEventContributionCommand(
+  value: unknown,
+): value is { type: "world_event_contribute"; itemId: InventoryItemId } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "world_event_contribute") &&
+    "itemId" in value &&
+    isInventoryItemId(value.itemId)
   );
 }
 
@@ -3360,6 +4278,163 @@ function createInitialGameProgress(): GameProgress {
     complications: 0,
     visitedLocationIds: [DEFAULT_ISLAND_LOCATION_ID],
   };
+}
+
+function createInitialCrewProject(): CrewProjectState {
+  return {
+    contributions: {},
+    contributors: [],
+    completed: false,
+  };
+}
+
+function createInitialCrewObjectives(seed: number): CrewObjectivesState {
+  const random = createSessionRandom((seed ^ 0xa53c9e21) >>> 0);
+  const availableIds = Object.keys(
+    CREW_OBJECTIVE_DEFINITIONS,
+  ) as CrewObjectiveId[];
+  const objectives: CrewObjectiveProgress[] = [];
+  while (
+    objectives.length < GAMEPLAY_CONFIG.crewObjectives.countPerRound &&
+    availableIds.length > 0
+  ) {
+    const index = Math.floor(random.next() * availableIds.length);
+    const id = availableIds.splice(index, 1)[0];
+    if (id) {
+      objectives.push({
+        id,
+        scoutedBy: [],
+        contributions: {},
+        contributors: [],
+        completed: false,
+      });
+    }
+  }
+  return { objectives };
+}
+
+function createInitialWorldEventProgress(eventId: string): WorldEventProgress {
+  return {
+    eventId,
+    scoutedBy: [],
+    suppliedBy: [],
+    completed: false,
+  };
+}
+
+function isWorldEventId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^island-event-\d+$/.test(value) &&
+    value.length <= 64
+  );
+}
+
+const WORLD_EVENT_DEFINITIONS: readonly Omit<
+  WorldEvent,
+  "id" | "endsAt"
+>[] = [
+  {
+    locationId: "tide-caves",
+    title: "Low-tide cache",
+    description: "The retreating tide has uncovered a pocket of sea shells.",
+    bonusItemId: "shell",
+    taskDescription: "Scout the cache, then bring rope to pack it for the crew.",
+    supportItemId: "rope",
+  },
+  {
+    locationId: "palm-grove",
+    title: "Palm windfall",
+    description: "A gust has shaken loose useful straight branches.",
+    bonusItemId: "stick",
+    taskDescription: "Scout the grove, then bring driftwood to bundle the branches.",
+    supportItemId: "driftwood",
+  },
+  {
+    locationId: "freshwater-spring",
+    title: "Spring bloom",
+    description: "Fresh growth has drawn coconuts and foragers to the spring.",
+    bonusItemId: "coconut",
+    taskDescription: "Scout the spring, then bring a stick to mark the safe trail.",
+    supportItemId: "stick",
+  },
+  {
+    locationId: "driftwood-cove",
+    title: "Driftwood run",
+    description: "A new line of timber has washed up along the cove.",
+    bonusItemId: "driftwood",
+    taskDescription: "Scout the cove, then bring rope to lash the timber together.",
+    supportItemId: "rope",
+  },
+];
+
+function getActiveWorldEvent(
+  seed: number,
+  startedAt: number,
+  now: number,
+): WorldEvent | null {
+  if (startedAt <= 0 || now < startedAt) {
+    return null;
+  }
+  const elapsed = now - startedAt;
+  const cycleIndex = Math.floor(
+    elapsed / GAMEPLAY_CONFIG.worldEvents.cycleDurationMs,
+  );
+  const cycleElapsed =
+    elapsed % GAMEPLAY_CONFIG.worldEvents.cycleDurationMs;
+  if (cycleElapsed >= GAMEPLAY_CONFIG.worldEvents.activeDurationMs) {
+    return null;
+  }
+
+  const random = createSessionRandom(
+    (seed ^ Math.imul(cycleIndex + 1, 0x9e3779b9)) >>> 0,
+  );
+  const definition =
+    WORLD_EVENT_DEFINITIONS[
+      Math.floor(random.next() * WORLD_EVENT_DEFINITIONS.length)
+    ];
+  if (!definition) {
+    return null;
+  }
+  return {
+    ...definition,
+    id: `island-event-${cycleIndex}`,
+    endsAt:
+      startedAt +
+      cycleIndex * GAMEPLAY_CONFIG.worldEvents.cycleDurationMs +
+      GAMEPLAY_CONFIG.worldEvents.activeDurationMs,
+  };
+}
+
+function getNextWorldEventBoundary(startedAt: number, now: number): number {
+  const elapsed = Math.max(0, now - startedAt);
+  const cycleIndex = Math.floor(
+    elapsed / GAMEPLAY_CONFIG.worldEvents.cycleDurationMs,
+  );
+  const cycleElapsed =
+    elapsed % GAMEPLAY_CONFIG.worldEvents.cycleDurationMs;
+  return cycleElapsed < GAMEPLAY_CONFIG.worldEvents.activeDurationMs
+    ? startedAt +
+        cycleIndex * GAMEPLAY_CONFIG.worldEvents.cycleDurationMs +
+        GAMEPLAY_CONFIG.worldEvents.activeDurationMs
+    : startedAt +
+        (cycleIndex + 1) * GAMEPLAY_CONFIG.worldEvents.cycleDurationMs;
+}
+
+function getScavengeChallengeKind(
+  locationId: IslandLocationId,
+): ScavengeChallengeKind {
+  const features: readonly string[] =
+    getIslandLocation(locationId).features;
+  const priority: ScavengeChallengeKind[] = [
+    "cave",
+    "freshwater",
+    "forest",
+    "rocky",
+    "shore",
+    "water",
+  ];
+  return priority.find((feature) => features.includes(feature)) ?? "shore";
 }
 
 function recordGameAction(
@@ -3770,7 +4845,27 @@ function isStoredGameSession(value: unknown): value is StoredGameSession {
         new Set(value.launchVotes).size !== value.launchVotes.length)) ||
     ("launchResult" in value &&
       value.launchResult !== null &&
-      !isLaunchResult(value.launchResult))
+      !isLaunchResult(value.launchResult)) ||
+    ("startedAt" in value &&
+      (typeof value.startedAt !== "number" ||
+        !Number.isSafeInteger(value.startedAt) ||
+        value.startedAt < 0)) ||
+    ("activeChallenges" in value &&
+      (!Array.isArray(value.activeChallenges) ||
+        value.activeChallenges.length > MAX_PLAYERS_PER_ROOM ||
+        !value.activeChallenges.every(isScavengeChallenge))) ||
+    ("crewProject" in value && !isCrewProjectState(value.crewProject)) ||
+    ("crewObjectives" in value &&
+      !isCrewObjectivesState(value.crewObjectives)) ||
+    ("worldEventProgress" in value &&
+      value.worldEventProgress !== null &&
+      !isWorldEventProgress(value.worldEventProgress)) ||
+    ("completedWorldEventIds" in value &&
+      (!Array.isArray(value.completedWorldEventIds) ||
+        value.completedWorldEventIds.length > 512 ||
+        !value.completedWorldEventIds.every(isWorldEventId) ||
+        new Set(value.completedWorldEventIds).size !==
+          value.completedWorldEventIds.length))
   ) {
     return false;
   }
@@ -3783,6 +4878,19 @@ function isStoredGameSession(value: unknown): value is StoredGameSession {
       ? value.launchVotes
       : [];
   if (launchVotes.some((clientId) => !playerIds.has(clientId))) {
+    return false;
+  }
+  const activeChallenges =
+    "activeChallenges" in value && Array.isArray(value.activeChallenges)
+      ? value.activeChallenges
+      : [];
+  if (
+    activeChallenges.some(
+      (challenge) => !playerIds.has(challenge.clientId),
+    ) ||
+    new Set(activeChallenges.map((challenge) => challenge.clientId)).size !==
+      activeChallenges.length
+  ) {
     return false;
   }
 

@@ -23,8 +23,8 @@ A short, cooperative browser game for two or three people. Players wake up stran
 
 1. **Create or join:** One player creates a room and shares its link/code. The host starts when two or three players are ready.
 2. **Survive the wreck:** On start, show a brief, skippable ship-to-shore introduction; vary its narration by round.
-3. **Explore:** Players choose island locations or activities to search. Each action takes a small amount of shared in-game time and may yield materials, a useful part, or a complication.
-4. **Coordinate:** The group decides whether to spend time gathering essentials, searching for a motor or other special parts, or improving the boat.
+3. **Explore:** Players choose island locations or activities to search. Scavenging uses a short, location-themed timing interaction; island events briefly make a landmark more rewarding.
+4. **Coordinate:** Players split up to scout seeded crew objectives, gather complementary materials, help with timed landmark tasks, hand off supplies nearby, and agree on boat upgrades or the optional rescue beacon.
 5. **Build:** Players combine collected resources and discovered parts into boat components. The shared boat display updates as construction progresses.
 6. **Launch:** The crew chooses when to leave. A launch resolution uses the assembled boat's properties and any remaining supplies to determine the shared outcome.
 7. **Wrap up:** Show a short escape or shipwreck ending, summarize the crew's choices, and offer a quick rematch with a new island layout.
@@ -48,6 +48,7 @@ For the MVP:
 - One compact island map with a few searchable locations.
 - A focused starting catalog of about 30 materials and boat parts, expandable in later passes while keeping the short escape loop readable.
 - A short, authored set of search results and complications, selected from a shuffled pool to make rematches vary.
+- Short timing-based scavenging, rotating landmark tasks, seeded crew objectives, nearby item handoffs, quick coordination signals, and an optional shared rescue-beacon objective.
 - Four boat improvement categories: hull, steering, propulsion, and safety.
 - Craftable intermediate parts that connect resource gathering to stronger boat upgrades.
 - A lobby, ready/start flow, shared game state, launch screen, and ending/rematch flow.

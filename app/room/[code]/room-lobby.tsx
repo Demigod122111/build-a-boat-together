@@ -9,6 +9,7 @@ import {
   type FormEvent,
 } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import {
   MAX_PLAYERS_PER_ROOM,
@@ -586,11 +587,38 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
         onDropInventoryItem={(slotIndex, quantity) =>
           sendGameAction({ type: "inventory_drop", slotIndex, quantity })
         }
+        onGiveInventoryItem={(slotIndex, targetClientId, quantity) =>
+          sendGameAction({
+            type: "inventory_give",
+            slotIndex,
+            targetClientId,
+            quantity,
+          })
+        }
         onConsumeFood={(slotIndex) =>
           sendGameAction({ type: "inventory_consume", slotIndex })
         }
         onSearchLocation={() => sendGameAction({ type: "location_search" })}
+        onResolveScavengeChallenge={(challengeId) =>
+          sendGameAction({
+            type: "location_challenge_resolve",
+            challengeId,
+          })
+        }
         onFishLocation={() => sendGameAction({ type: "location_fish" })}
+        onContributeProject={(itemId) =>
+          sendGameAction({ type: "crew_project_contribute", itemId })
+        }
+        onContributeObjective={(objectiveId, itemId) =>
+          sendGameAction({
+            type: "crew_objective_contribute",
+            objectiveId,
+            itemId,
+          })
+        }
+        onContributeWorldEvent={(itemId) =>
+          sendGameAction({ type: "world_event_contribute", itemId })
+        }
         onPickUpLocationItem={(dropId) =>
           sendGameAction({ type: "location_pickup", dropId })
         }
@@ -617,11 +645,7 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
         <header className={styles.header}>
           <Link className={styles.brand} href="/" aria-label="Zosenshiyo home">
             <span className={styles.brandIcon} aria-hidden="true">
-              <svg viewBox="0 0 32 32" fill="none">
-                <path d="M16 4v17M11 9l5-5 5 5" />
-                <path d="M7 17c0 6 4 10 9 10s9-4 9-10M4 17h6m12 0h6" />
-                <path d="M8 22l-4 2m20-2 4 2" />
-              </svg>
+              <Image alt="" height={52} src="/logo.png" width={52} />
             </span>
             <span className={styles.brandName}>
               ZOSENSHIYO

@@ -66,7 +66,15 @@ import {
   type LaunchOutcome,
   PLAYER_SKIN_TONES,
 } from "@/lib/room-profile";
-import { SURVIVAL_CONFIG, isSurvivalFood } from "@/lib/room-config";
+import {
+  CREW_OBJECTIVE_DEFINITIONS,
+  EXHAUSTION_STAMINA_THRESHOLD,
+  GAMEPLAY_CONFIG,
+  SURVIVAL_CONFIG,
+  type CrewObjectiveId,
+  getScavengeStaminaCost,
+  isSurvivalFood,
+} from "@/lib/room-config";
 import { AvatarPortrait } from "./avatar-portrait";
 import styles from "./island-game.module.css";
 
@@ -76,6 +84,12 @@ const WORLD_WIDTH = MAP_WIDTH * ISLAND_WORLD_SCALE;
 const WORLD_HEIGHT = MAP_HEIGHT * ISLAND_WORLD_SCALE;
 const TEXTURE_WIDTH = 1200;
 const TEXTURE_HEIGHT = 800;
+const SCAVENGE_STAMINA_COSTS = {
+  miss: getScavengeStaminaCost("miss"),
+  normal: getScavengeStaminaCost("normal"),
+  bonus: getScavengeStaminaCost("bonus"),
+  perfect: getScavengeStaminaCost("perfect"),
+};
 const WATER_TILE_SIZE = 1024;
 const MIN_ZOOM = 0.025;
 const MAX_ZOOM = 1.3;
@@ -195,9 +209,14 @@ export default function IslandGame({
   onLeaveRoom,
   droppedItems,
   onDropInventoryItem,
+  onGiveInventoryItem,
   onConsumeFood,
   onSearchLocation,
+  onResolveScavengeChallenge,
   onFishLocation,
+  onContributeProject,
+  onContributeObjective,
+  onContributeWorldEvent,
   onPickUpLocationItem,
   onCraftRecipe,
   onInstallBoatComponent,
@@ -228,9 +247,21 @@ export default function IslandGame({
   onLeaveRoom: () => void;
   droppedItems: LocationItemDrop[];
   onDropInventoryItem: (slotIndex: number, quantity: number) => void;
+  onGiveInventoryItem: (
+    slotIndex: number,
+    targetClientId: string,
+    quantity: number,
+  ) => void;
   onConsumeFood: (slotIndex: number) => void;
   onSearchLocation: () => void;
+  onResolveScavengeChallenge: (challengeId: string) => void;
   onFishLocation: () => void;
+  onContributeProject: (itemId: InventoryItemId) => void;
+  onContributeObjective: (
+    objectiveId: CrewObjectiveId,
+    itemId: InventoryItemId,
+  ) => void;
+  onContributeWorldEvent: (itemId: InventoryItemId) => void;
   onPickUpLocationItem: (dropId: string) => void;
   onCraftRecipe: (recipeId: InventoryRecipeId) => void;
   onInstallBoatComponent: (recipeId: BoatComponentRecipeId) => void;
@@ -248,6 +279,7 @@ export default function IslandGame({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const crewTriggerRef = useRef<HTMLButtonElement>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
+  const howToPlayTriggerRef = useRef<HTMLButtonElement>(null);
   const chatTriggerRef = useRef<HTMLButtonElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const settingsSnapshot = useSyncExternalStore(
@@ -297,6 +329,7 @@ export default function IslandGame({
   const settingsOpen = openMenu === "settings";
   const chatOpen = openMenu === "chat";
   const [mapTutorialOpen, setMapTutorialOpen] = useState(false);
+  const [howToPlayOpen, setHowToPlayOpen] = useState(false);
   const [inventoryTab, setInventoryTab] = useState<"pack" | "recipes">("pack");
   const [chatDraft, setChatDraft] = useState("");
   const [lastReadChatId, setLastReadChatId] = useState(
@@ -326,6 +359,10 @@ export default function IslandGame({
   );
   const [moveSourceSlot, setMoveSourceSlot] = useState<number | null>(null);
   const [cooldownClock, setCooldownClock] = useState(0);
+  const [challengeClock, setChallengeClock] = useState(0);
+  const [worldEventClock, setWorldEventClock] = useState(0);
+  const challengeResolverRef = useRef(onResolveScavengeChallenge);
+  const resolvedChallengeIdRef = useRef<string | null>(null);
   const prefersReducedMotion = useReducedMotion();
   const reducedMotion =
     settings.motion === "reduced" ||
@@ -334,6 +371,13 @@ export default function IslandGame({
   const currentBoat = boat ?? createInitialBoatState();
   const boatAssessment = calculateBoatAssessment(currentBoat);
   const launchReadiness = game?.launchReadiness;
+  const activeScavengeChallenge = game?.activeChallenges?.find(
+    (challenge) => challenge.clientId === clientId,
+  );
+  const worldEvent = game?.worldEvent ?? null;
+  const activeChallengeId = activeScavengeChallenge?.challengeId ?? null;
+  const activeChallengeExpiry = activeScavengeChallenge?.expiresAt ?? 0;
+  const activeEventId = worldEvent?.id ?? null;
   const hasLaunchVote = game?.launchVotes.includes(clientId) ?? false;
   const displayedEscapeChance =
     launchReadiness?.escapeChance ?? boatAssessment.escapeChance;
@@ -349,6 +393,45 @@ export default function IslandGame({
     root.classList.add("game-viewport-locked");
     return () => root.classList.remove("game-viewport-locked");
   }, []);
+
+  useEffect(() => {
+    challengeResolverRef.current = onResolveScavengeChallenge;
+  }, [onResolveScavengeChallenge]);
+
+  useEffect(() => {
+    if (!activeChallengeId) {
+      resolvedChallengeIdRef.current = null;
+      return;
+    }
+
+    resolvedChallengeIdRef.current = null;
+    const timer = window.setInterval(() => setChallengeClock(Date.now()), 30);
+    return () => window.clearInterval(timer);
+  }, [activeChallengeId]);
+
+  useEffect(() => {
+    if (
+      activeChallengeId &&
+      challengeClock > activeChallengeExpiry &&
+      resolvedChallengeIdRef.current !== activeChallengeId
+    ) {
+      resolvedChallengeIdRef.current = activeChallengeId;
+      challengeResolverRef.current(activeChallengeId);
+    }
+  }, [activeChallengeExpiry, activeChallengeId, challengeClock]);
+
+  useEffect(() => {
+    if (!activeEventId) {
+      return;
+    }
+    const updateClock = () => setWorldEventClock(Date.now());
+    const initialUpdate = window.setTimeout(updateClock, 0);
+    const timer = window.setInterval(updateClock, 1_000);
+    return () => {
+      window.clearTimeout(initialUpdate);
+      window.clearInterval(timer);
+    };
+  }, [activeEventId]);
 
   useEffect(() => {
     reducedMotionRef.current = reducedMotion;
@@ -582,20 +665,39 @@ export default function IslandGame({
     settingsTriggerRef.current?.focus();
   }, [setOpenMenu]);
 
-  useEffect(() => {
-    if (!settingsOpen) {
-      return;
-    }
+  const closeHowToPlay = useCallback(() => {
+    setHowToPlayOpen(false);
+    howToPlayTriggerRef.current?.focus();
+  }, []);
 
-    function closeSettingsOnEscape(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
+  useEffect(() => {
+    function handleSettingsEscape(event: KeyboardEvent): void {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        confirmLeave
+      ) {
+        return;
+      }
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[aria-modal='true']")
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      if (settingsOpen) {
         closeSettings();
+      } else {
+        setOpenMenu("settings");
+        settingsTriggerRef.current?.focus();
       }
     }
 
-    window.addEventListener("keydown", closeSettingsOnEscape);
-    return () => window.removeEventListener("keydown", closeSettingsOnEscape);
-  }, [closeSettings, settingsOpen]);
+    window.addEventListener("keydown", handleSettingsEscape);
+    return () => window.removeEventListener("keydown", handleSettingsEscape);
+  }, [closeSettings, confirmLeave, settingsOpen]);
 
   const cancelCameraAnimation = useCallback(() => {
     if (cameraAnimationFrameRef.current !== null) {
@@ -918,6 +1020,17 @@ export default function IslandGame({
     );
   }
 
+  function resolveActiveScavengeChallenge(): void {
+    if (
+      !activeChallengeId ||
+      resolvedChallengeIdRef.current === activeChallengeId
+    ) {
+      return;
+    }
+    resolvedChallengeIdRef.current = activeChallengeId;
+    onResolveScavengeChallenge(activeChallengeId);
+  }
+
   function beginInventoryMove(): void {
     if (
       selectedInventorySlot !== null &&
@@ -945,11 +1058,167 @@ export default function IslandGame({
   const selectedItem = selectedStack
     ? INVENTORY_ITEMS[selectedStack.itemId]
     : null;
+  const projectRequirements = GAMEPLAY_CONFIG.crewProject.requirements;
+  const selectedProjectRequirement =
+    selectedStack &&
+    Object.prototype.hasOwnProperty.call(
+      projectRequirements,
+      selectedStack.itemId,
+    )
+      ? projectRequirements[
+          selectedStack.itemId as keyof typeof projectRequirements
+        ]
+      : 0;
+  const crewProject = game?.crewProject;
+  const crewObjectives = game?.crewObjectives;
+  const selectedProjectRemaining =
+    selectedProjectRequirement -
+    (selectedStack && crewProject
+      ? crewProject.contributions[selectedStack.itemId] ?? 0
+      : 0);
+  const challengeNow =
+    challengeClock || activeScavengeChallenge?.startedAt || 0;
+  const challengeElapsed = activeScavengeChallenge
+    ? Math.max(
+        0,
+        challengeNow - activeScavengeChallenge.startedAt,
+      )
+    : 0;
+  const challengeLoopIndex = Math.floor(
+    challengeElapsed / GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs,
+  );
+  const challengeLoopElapsed =
+    challengeElapsed % GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs;
+  const challengeLoopTargetAt =
+    activeScavengeChallenge &&
+    challengeLoopIndex < GAMEPLAY_CONFIG.scavenging.challengeLoopCount
+      ? activeScavengeChallenge.targetAt +
+        challengeLoopIndex *
+          GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs
+      : activeScavengeChallenge?.targetAt ?? 0;
+  const challengeTimingDifference = Math.abs(
+    challengeNow - challengeLoopTargetAt,
+  );
+  const challengePosition =
+    activeScavengeChallenge &&
+    activeScavengeChallenge.expiresAt > activeScavengeChallenge.startedAt
+      ? clamp(
+          (challengeLoopElapsed /
+            GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs) *
+            100,
+          0,
+          100,
+        )
+      : 0;
+  const challengeTargetPosition =
+    activeScavengeChallenge &&
+    activeScavengeChallenge.expiresAt > activeScavengeChallenge.startedAt
+      ? ((activeScavengeChallenge.targetAt -
+          activeScavengeChallenge.startedAt) /
+          GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs) *
+        100
+      : 0;
+  const challengeWindowWidth =
+    activeScavengeChallenge &&
+    activeScavengeChallenge.expiresAt > activeScavengeChallenge.startedAt
+      ? (activeScavengeChallenge.windowMs /
+          GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs) *
+        100
+      : 0;
+  const challengeBonusWindowWidth =
+    activeScavengeChallenge &&
+    activeScavengeChallenge.expiresAt > activeScavengeChallenge.startedAt
+      ? (GAMEPLAY_CONFIG.scavenging.challengeBonusWindowMs /
+          GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs) *
+        100
+      : 0;
+  const challengePerfectWindowWidth =
+    activeScavengeChallenge &&
+    activeScavengeChallenge.expiresAt > activeScavengeChallenge.startedAt
+      ? (GAMEPLAY_CONFIG.scavenging.challengePerfectWindowMs /
+          GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs) *
+        100
+      : 0;
+  const challengeInWindow =
+    activeScavengeChallenge !== undefined &&
+    challengeTimingDifference <= activeScavengeChallenge.windowMs / 2;
+  const challengeBonusInWindow =
+    activeScavengeChallenge !== undefined &&
+    challengeTimingDifference <=
+      GAMEPLAY_CONFIG.scavenging.challengeBonusWindowMs / 2;
+  const challengePerfectInWindow =
+    activeScavengeChallenge !== undefined &&
+    challengeTimingDifference <=
+      GAMEPLAY_CONFIG.scavenging.challengePerfectWindowMs / 2;
+  const eventNow =
+    worldEventClock ||
+    (worldEvent
+      ? worldEvent.endsAt - GAMEPLAY_CONFIG.worldEvents.activeDurationMs
+      : 0);
+  const activeWorldEvent =
+    worldEvent && eventNow < worldEvent.endsAt
+      ? worldEvent
+      : null;
+  const activeWorldEventProgress =
+    activeWorldEvent &&
+    game?.worldEventProgress?.eventId === activeWorldEvent.id
+      ? game.worldEventProgress
+      : null;
+  const nextCrewObjective = crewObjectives?.objectives.find(
+    (objective) => !objective.completed,
+  );
+  const nextObjectiveResourceEntry = nextCrewObjective
+    ? (
+        Object.entries(
+          CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].requirements,
+        ) as [InventoryItemId, number][]
+      ).find(
+        ([itemId, required]) =>
+          (nextCrewObjective.contributions[itemId] ?? 0) < required,
+      )
+    : undefined;
+  const nextObjectiveResource = nextObjectiveResourceEntry?.[0];
+  const worldEventSeconds = activeWorldEvent
+    ? Math.max(
+        0,
+        Math.ceil(
+          (activeWorldEvent.endsAt - eventNow) / 1_000,
+        ),
+      )
+    : 0;
   const selectedRarity = selectedItem
     ? INVENTORY_RARITIES[selectedItem.rarity]
     : null;
+  const selectedObjectiveTargets =
+    selectedStack && crewObjectives
+      ? crewObjectives.objectives.flatMap((objective) => {
+          if (objective.completed) {
+            return [];
+          }
+          const required = Object.entries(
+            CREW_OBJECTIVE_DEFINITIONS[objective.id].requirements,
+          ).find(([itemId]) => itemId === selectedStack.itemId)?.[1];
+          const contributed =
+            objective.contributions[selectedStack.itemId] ?? 0;
+          return required !== undefined && contributed < required
+            ? [{ objective, remaining: required - contributed }]
+            : [];
+        })
+      : [];
+  const selectedEventSupply =
+    activeWorldEvent &&
+    selectedStack?.itemId === activeWorldEvent.supportItemId &&
+    activeWorldEventProgress?.suppliedBy.length === 0;
+  const selectedEventAtLocation =
+    activeWorldEvent?.locationId === currentLocationId;
   const locationDrops = droppedItems.filter(
     (drop) => drop.locationId === currentLocationId,
+  );
+  const nearbyCrew = players.filter(
+    (player) =>
+      player.clientId !== clientId &&
+      player.connected &&
+      player.locationId === currentLocationId,
   );
   const canFishHere =
     currentLocation.features.some(
@@ -1163,14 +1432,17 @@ export default function IslandGame({
               !movingPlayerIds.has(player.clientId),
           );
           const isCurrentLocation = currentLocationId === location.id;
+          const needsTravelStamina =
+            !isCurrentLocation &&
+            survival.stamina < SURVIVAL_CONFIG.travelStaminaCost;
           const crewNames = locationPlayers
             .map((player) => `${player.name}${player.connected ? "" : " (offline)"}`)
             .join(", ");
           return (
             <button
-              aria-label={`${location.name}${isCurrentLocation ? ", your current location" : ""}. ${locationPlayers.length} crew members here${crewNames ? `: ${crewNames}` : ""}. Click to travel.`}
+              aria-label={`${location.name}${isCurrentLocation ? ", your current location" : ""}. ${locationPlayers.length} crew members here${crewNames ? `: ${crewNames}` : ""}.${needsTravelStamina ? ` Not enough stamina to travel; have ${survival.stamina}, need ${SURVIVAL_CONFIG.travelStaminaCost}.` : " Click to travel."}`}
               aria-pressed={isCurrentLocation}
-              className={`${styles.mapLocation} ${isCurrentLocation ? styles.mapLocationCurrent : ""}`}
+              className={`${styles.mapLocation} ${isCurrentLocation ? styles.mapLocationCurrent : ""} ${needsTravelStamina ? styles.mapLocationLowStamina : ""}`}
               disabled={
                 isCurrentLocation ||
                 movingPlayerIds.has(clientId) ||
@@ -1183,7 +1455,7 @@ export default function IslandGame({
                 left: `${viewportSize.width / 2 + (location.x * ISLAND_WORLD_SCALE - cameraView.x) * cameraView.zoom}px`,
                 top: `${viewportSize.height / 2 + (location.y * ISLAND_WORLD_SCALE - cameraView.y) * cameraView.zoom}px`,
               }}
-              title={`${location.name}: ${location.description} · ${SURVIVAL_CONFIG.travelStaminaCost} stamina to travel`}
+              title={`${location.name}: ${location.description} · ${needsTravelStamina ? `Need ${SURVIVAL_CONFIG.travelStaminaCost} stamina; you have ${survival.stamina}` : `${SURVIVAL_CONFIG.travelStaminaCost} stamina to travel`}`}
               type="button"
             >
               <span className={styles.mapLocationCrew} aria-hidden="true">
@@ -1207,6 +1479,9 @@ export default function IslandGame({
               </span>
               <span className={styles.mapLocationPin} aria-hidden="true">
                 <span />
+                {needsTravelStamina && (
+                  <span className={styles.locationStaminaIcon}>!</span>
+                )}
               </span>
               <span
                 className={styles.mapLocationLabel}
@@ -1219,6 +1494,11 @@ export default function IslandGame({
                 {location.name}
                 {isCurrentLocation && (
                   <span className={styles.mapLocationHere}>YOU&apos;RE HERE</span>
+                )}
+                {needsTravelStamina && (
+                  <span className={styles.locationStaminaWarning}>
+                    NEED {SURVIVAL_CONFIG.travelStaminaCost} STAMINA
+                  </span>
                 )}
               </span>
             </button>
@@ -1335,6 +1615,17 @@ export default function IslandGame({
                       ×
                     </button>
                   </div>
+
+                  <button
+                    aria-expanded={howToPlayOpen}
+                    aria-haspopup="dialog"
+                    className={styles.howToPlayButton}
+                    onClick={() => setHowToPlayOpen(true)}
+                    ref={howToPlayTriggerRef}
+                    type="button"
+                  >
+                    How to play
+                  </button>
 
                   <fieldset className={styles.settingsGroup}>
                     <legend>Place names</legend>
@@ -1646,9 +1937,11 @@ export default function IslandGame({
               />
             </div>
           </div>
-          {playerIsDowned && (
+          {playerIsDowned ? (
             <span className={styles.survivalDowned}>DOWNED</span>
-          )}
+          ) : survival.stamina < EXHAUSTION_STAMINA_THRESHOLD ? (
+            <span className={styles.survivalDowned}>EXHAUSTED</span>
+          ) : null}
         </div>
         <div className={styles.crewPanel}>
           <button
@@ -1899,6 +2192,59 @@ export default function IslandGame({
                 </button>
               </div>
               <div
+                aria-label="Quick crew signals"
+                className={styles.chatQuickPings}
+              >
+                <button
+                  onClick={() =>
+                    onSendChatMessage(`Meet me at ${currentLocation.name}.`)
+                  }
+                  type="button"
+                >
+                  Meet at {currentLocation.name}
+                </button>
+                <button
+                  onClick={() =>
+                    onSendChatMessage(
+                      nextCrewObjective
+                        ? `I'm scouting ${getIslandLocation(CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].locationId).name} for ${CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].title}.`
+                        : "I'm helping finish the boat.",
+                    )
+                  }
+                  type="button"
+                >
+                  {nextCrewObjective
+                    ? `Scout ${getIslandLocation(CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].locationId).name}`
+                    : "Build the boat"}
+                </button>
+                <button
+                  onClick={() =>
+                    onSendChatMessage(
+                      nextCrewObjective && nextObjectiveResource
+                        ? `I need ${INVENTORY_ITEMS[nextObjectiveResource].name} for ${CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].title}.`
+                        : "Let's coordinate the next boat upgrade.",
+                    )
+                  }
+                  type="button"
+                >
+                  {nextCrewObjective && nextObjectiveResource
+                    ? `Need ${INVENTORY_ITEMS[nextObjectiveResource].name}`
+                    : "Plan next upgrade"}
+                </button>
+                {activeWorldEvent && !activeWorldEventProgress?.completed && (
+                    <button
+                      onClick={() =>
+                        onSendChatMessage(
+                          `${activeWorldEvent.title} at ${getIslandLocation(activeWorldEvent.locationId).name}: scout the site and bring ${INVENTORY_ITEMS[activeWorldEvent.supportItemId].name}.`,
+                        )
+                      }
+                      type="button"
+                    >
+                      Signal event task
+                    </button>
+                )}
+              </div>
+              <div
                 aria-label="Chat messages"
                 aria-live="polite"
                 aria-relevant="additions text"
@@ -2007,6 +2353,36 @@ export default function IslandGame({
           )}
         </AnimatePresence>
       </header>
+
+      {activeWorldEvent && (
+        <aside
+          aria-label={`Island event: ${activeWorldEvent.title}`}
+          className={styles.worldEventBanner}
+          role="status"
+        >
+          <div className={styles.worldEventTopline}>
+            <span>ISLAND EVENT</span>
+            <time>
+              {Math.floor(worldEventSeconds / 60)}:
+              {String(worldEventSeconds % 60).padStart(2, "0")}
+            </time>
+          </div>
+          <strong>{activeWorldEvent.title}</strong>
+          <span>
+            {getIslandLocation(activeWorldEvent.locationId).name} · bonus{" "}
+            {INVENTORY_ITEMS[activeWorldEvent.bonusItemId].name}
+          </span>
+          <p>{activeWorldEvent.description}</p>
+          <p className={styles.worldEventTask}>
+            Scout {activeWorldEventProgress?.scoutedBy.length ? "✓" : "○"} ·
+            Supply {activeWorldEventProgress?.suppliedBy.length ? "✓" : "○"}{" "}
+            {INVENTORY_ITEMS[activeWorldEvent.supportItemId].name} ·{" "}
+            {activeWorldEventProgress?.completed
+              ? `crew bonus +${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}%`
+              : activeWorldEvent.taskDescription}
+          </p>
+        </aside>
+      )}
 
       <div className={styles.inventoryDock}>
         <div className={styles.dockButtons}>
@@ -2446,6 +2822,60 @@ export default function IslandGame({
                               : ""}
                           </button>
                         )}
+                        {game?.crewProject &&
+                          !game.crewProject.completed &&
+                          selectedProjectRemaining > 0 && (
+                            <button
+                              className={styles.foodAction}
+                              disabled={playerIsDowned}
+                              onClick={() =>
+                                onContributeProject(selectedStack.itemId)
+                              }
+                              type="button"
+                            >
+                              Contribute up to{" "}
+                              {Math.min(
+                                selectedStack.quantity,
+                                selectedProjectRemaining,
+                              )}{" "}
+                              to rescue beacon
+                            </button>
+                          )}
+                        {selectedObjectiveTargets.map(
+                          ({ objective, remaining }) => (
+                            <button
+                              className={styles.foodAction}
+                              disabled={playerIsDowned}
+                              key={objective.id}
+                              onClick={() =>
+                                onContributeObjective(
+                                  objective.id,
+                                  selectedStack.itemId,
+                                )
+                              }
+                              type="button"
+                            >
+                              Contribute up to{" "}
+                              {Math.min(selectedStack.quantity, remaining)}{" "}
+                              to{" "}
+                              {CREW_OBJECTIVE_DEFINITIONS[objective.id].title}
+                            </button>
+                          ),
+                        )}
+                        {selectedEventSupply && (
+                          <button
+                            className={styles.foodAction}
+                            disabled={playerIsDowned || !selectedEventAtLocation}
+                            onClick={() =>
+                              onContributeWorldEvent(selectedStack.itemId)
+                            }
+                            type="button"
+                          >
+                            {selectedEventAtLocation
+                              ? `Supply event with 1 ${INVENTORY_ITEMS[selectedStack.itemId].name}`
+                              : `Bring to ${getIslandLocation(activeWorldEvent?.locationId ?? currentLocationId).name}`}
+                          </button>
+                        )}
                         <div className={styles.inventoryActions}>
                           <button
                             className={styles.inventoryAction}
@@ -2495,6 +2925,46 @@ export default function IslandGame({
                             </>
                           )}
                         </div>
+                        {nearbyCrew.length > 0 && (
+                          <div
+                            aria-label="Hand items to nearby crew"
+                            className={styles.inventoryTransferActions}
+                          >
+                            {nearbyCrew.map((player) => (
+                              <div key={player.clientId}>
+                                <span>Give to {player.name}</span>
+                                <button
+                                  disabled={playerIsDowned}
+                                  onClick={() =>
+                                    onGiveInventoryItem(
+                                      selectedInventorySlot,
+                                      player.clientId,
+                                      1,
+                                    )
+                                  }
+                                  type="button"
+                                >
+                                  1
+                                </button>
+                                {selectedStack.quantity > 1 && (
+                                  <button
+                                    disabled={playerIsDowned}
+                                    onClick={() =>
+                                      onGiveInventoryItem(
+                                        selectedInventorySlot,
+                                        player.clientId,
+                                        selectedStack.quantity,
+                                      )
+                                    }
+                                    type="button"
+                                  >
+                                    Stack
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </>
                     ) : (
                       <div className={styles.itemDetailsEmpty}>
@@ -2673,8 +3143,120 @@ export default function IslandGame({
               <p className={styles.boatEstimateNote}>
                 {boatAssessment.completedCategories}/4 parts installed.
                 {launchReadiness &&
-                  ` Supplies +${launchReadiness.supplyBonus}% · rough-sea penalty −${launchReadiness.complicationPenalty}%.`}
+                  ` Supplies and crew tasks +${launchReadiness.supplyBonus}% · rough-sea penalty −${launchReadiness.complicationPenalty}%.`}
               </p>
+              {crewProject && (
+                <section
+                  aria-label="Shared rescue beacon project"
+                  className={styles.crewProject}
+                >
+                  <div className={styles.crewProjectHeading}>
+                    <div>
+                      <span className={styles.inventoryEyebrow}>
+                        OPTIONAL CREW PROJECT
+                      </span>
+                      <h3>Rescue beacon</h3>
+                    </div>
+                    <span>
+                      {crewProject.contributors.length}/{players.length}
+                    </span>
+                  </div>
+                  <p>
+                    {crewProject.completed
+                      ? `Ready to signal a ship. +${GAMEPLAY_CONFIG.crewProject.escapeBonus}% escape chance.`
+                      : "Share materials from your pack for a better chance of being spotted."}
+                  </p>
+                  <div className={styles.crewProjectMaterials}>
+                    {Object.entries(projectRequirements).map(
+                      ([itemId, quantity]) => {
+                        const projectItemId = itemId as InventoryItemId;
+                        const contributed =
+                          crewProject.contributions[projectItemId] ?? 0;
+                        return (
+                          <span key={itemId}>
+                            {INVENTORY_ITEMS[projectItemId].name}
+                            <strong>
+                              {contributed}/{quantity}
+                            </strong>
+                          </span>
+                        );
+                      },
+                    )}
+                  </div>
+                  {!crewProject.completed && (
+                    <small>Select a needed item in your pack to contribute it.</small>
+                  )}
+                </section>
+              )}
+              {crewObjectives && (
+                <section
+                  aria-label="Shared crew objectives"
+                  className={styles.crewObjectiveBoard}
+                >
+                  <div className={styles.crewProjectHeading}>
+                    <div>
+                      <span className={styles.inventoryEyebrow}>
+                        OPTIONAL CREW OBJECTIVES
+                      </span>
+                      <h3>Choose a route</h3>
+                    </div>
+                    <span>
+                      +{GAMEPLAY_CONFIG.crewObjectives.escapeBonus}% each
+                    </span>
+                  </div>
+                  <p>
+                    Split up to scout the landmark and gather its listed
+                    materials. Anyone can contribute to either objective.
+                  </p>
+                  <div className={styles.crewObjectiveList}>
+                    {crewObjectives.objectives.map((objective) => {
+                      const definition =
+                        CREW_OBJECTIVE_DEFINITIONS[objective.id];
+                      return (
+                        <article
+                          className={styles.crewObjectiveCard}
+                          data-complete={objective.completed}
+                          key={objective.id}
+                        >
+                          <div className={styles.crewObjectiveHeading}>
+                            <strong>{definition.title}</strong>
+                            <span>
+                              {objective.completed
+                                ? "COMPLETE"
+                                : objective.scoutedBy.length > 0
+                                  ? "SCOUTED"
+                                  : "SCOUT NEEDED"}
+                            </span>
+                          </div>
+                          <p>{definition.description}</p>
+                          <span className={styles.crewObjectiveLocation}>
+                            Scout: {getIslandLocation(definition.locationId).name}
+                          </span>
+                          <div className={styles.crewObjectiveMaterials}>
+                            {Object.entries(definition.requirements).map(
+                              ([itemId, quantity]) => {
+                                const materialId = itemId as InventoryItemId;
+                                return (
+                                  <span key={itemId}>
+                                    {INVENTORY_ITEMS[materialId].name}
+                                    <strong>
+                                      {objective.contributions[materialId] ?? 0}
+                                      /{quantity}
+                                    </strong>
+                                  </span>
+                                );
+                              },
+                            )}
+                          </div>
+                          <small>
+                            {objective.contributors.length} crew contributing
+                          </small>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
               <div className={styles.boatCategories}>
                 {BOAT_COMPONENT_CATEGORIES.map((category) => {
                   const installed = currentBoat.components[category];
@@ -2910,6 +3492,96 @@ export default function IslandGame({
           <p>{actionError || actionMessage}</p>
         </div>
       )}
+      {activeScavengeChallenge &&
+        challengeClock <= activeScavengeChallenge.expiresAt && (
+          <motion.section
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            aria-label="Scavenging timing challenge"
+            className={styles.scavengeChallenge}
+            initial={reducedMotion ? false : { opacity: 0, scale: 0.96, y: 10 }}
+            role="status"
+            transition={{ duration: reducedMotion ? 0 : 0.16 }}
+          >
+            <div className={styles.scavengeChallengeCard}>
+              <div className={styles.scavengeChallengeHeading}>
+                <span>
+                  {activeScavengeChallenge.kind === "forest"
+                    ? "IN THE UNDERGROWTH"
+                    : activeScavengeChallenge.kind === "rocky" ||
+                        activeScavengeChallenge.kind === "cave"
+                      ? "AMONG THE ROCKS"
+                      : activeScavengeChallenge.kind === "freshwater"
+                        ? "BY THE SPRING"
+                        : "ALONG THE SHORE"}
+                </span>
+                <strong>
+                  {getIslandLocation(activeScavengeChallenge.locationId).name}
+                </strong>
+              </div>
+              <h2>Grab the supply</h2>
+              <p>
+                Gold: loot · amber: +1 · pale: +2, no complication. Cost: gold{" "}
+                {SCAVENGE_STAMINA_COSTS.normal}, amber{" "}
+                {SCAVENGE_STAMINA_COSTS.bonus}, pale{" "}
+                {SCAVENGE_STAMINA_COSTS.perfect}; miss{" "}
+                {SCAVENGE_STAMINA_COSTS.miss} with no loot.
+              </p>
+              <div
+                aria-label="Timing meter: wide gold band gives normal loot, narrow amber band gives one bonus item, and the pale center gives two bonus items."
+                className={styles.scavengeMeter}
+                role="progressbar"
+                aria-valuemax={100}
+                aria-valuemin={0}
+                aria-valuenow={Math.round(challengePosition)}
+              >
+                <span
+                  className={styles.scavengeTargetBand}
+                  style={{
+                    left: `${Math.max(
+                      0,
+                      Math.min(
+                        100 - challengeWindowWidth,
+                        challengeTargetPosition - challengeWindowWidth / 2,
+                      ),
+                    )}%`,
+                    width: `${challengeWindowWidth}%`,
+                  }}
+                />
+                <span
+                  className={styles.scavengeBonusBand}
+                  style={{
+                    left: `${challengeTargetPosition - challengeBonusWindowWidth / 2}%`,
+                    width: `${challengeBonusWindowWidth}%`,
+                  }}
+                />
+                <span
+                  className={styles.scavengePerfectBand}
+                  style={{
+                    left: `${challengeTargetPosition - challengePerfectWindowWidth / 2}%`,
+                    width: `${challengePerfectWindowWidth}%`,
+                  }}
+                />
+                <span
+                  className={styles.scavengeMarker}
+                  style={{ left: `${challengePosition}%` }}
+                />
+              </div>
+              <button
+                className={styles.scavengeGrabButton}
+                onClick={resolveActiveScavengeChallenge}
+                type="button"
+              >
+                {challengePerfectInWindow
+                  ? "PERFECT · +2"
+                  : challengeBonusInWindow
+                    ? "GREAT · +1"
+                    : challengeInWindow
+                      ? "GRAB IT"
+                      : "WAIT FOR THE OPENING"}
+              </button>
+            </div>
+          </motion.section>
+        )}
       {canvasError && (
         <p className={styles.canvasError} role="alert">
           {canvasError}
@@ -2922,6 +3594,12 @@ export default function IslandGame({
             settingsTriggerRef.current?.focus();
           }}
           onConfirm={onLeaveRoom}
+          reducedMotion={Boolean(reducedMotion)}
+        />
+      )}
+      {howToPlayOpen && (
+        <HowToPlayModal
+          onClose={closeHowToPlay}
           reducedMotion={Boolean(reducedMotion)}
         />
       )}
@@ -3737,6 +4415,195 @@ function LeaveRoomConfirmModal({
             Leave room
           </button>
         </div>
+      </section>
+    </motion.div>
+  );
+}
+
+function HowToPlayModal({
+  onClose,
+  reducedMotion,
+}: {
+  onClose: () => void;
+  reducedMotion: boolean;
+}) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const footerCloseButtonRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <motion.div
+      animate={{ opacity: 1 }}
+      aria-labelledby="how-to-play-title"
+      aria-modal="true"
+      className={styles.howToPlayBackdrop}
+      initial={reducedMotion ? false : { opacity: 0 }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          onClose();
+        } else if (event.key === "Tab") {
+          if (
+            event.shiftKey &&
+            document.activeElement === closeButtonRef.current
+          ) {
+            event.preventDefault();
+            footerCloseButtonRef.current?.focus();
+          } else if (
+            !event.shiftKey &&
+            document.activeElement === footerCloseButtonRef.current
+          ) {
+            event.preventDefault();
+            closeButtonRef.current?.focus();
+          }
+        }
+      }}
+      role="dialog"
+      transition={{ duration: reducedMotion ? 0 : 0.18 }}
+    >
+      <section className={styles.howToPlayModal}>
+        <header className={styles.howToPlayHeading}>
+          <div>
+            <p className={styles.settingsKicker}>SURVIVAL GUIDE</p>
+            <h2 id="how-to-play-title">How to play</h2>
+          </div>
+          <button
+            aria-label="Close How to play"
+            className={styles.howToPlayClose}
+            onClick={onClose}
+            ref={closeButtonRef}
+            type="button"
+            autoFocus
+          >
+            ×
+          </button>
+        </header>
+
+        <div className={styles.howToPlaySections}>
+          <section className={styles.howToPlaySection}>
+            <h3>Explore and search</h3>
+            <ul>
+              <li>
+                Select a connected map pin to travel there. Travel costs{" "}
+                {SURVIVAL_CONFIG.travelStaminaCost} stamina.
+              </li>
+              <li>
+                Search your current location. The marker sweeps the meter 3
+                times; the target bands shift each attempt.
+              </li>
+              <li>
+                Search stamina (rounded down): miss{" "}
+                {GAMEPLAY_CONFIG.scavenging.challengeStaminaCostPercent.miss}%
+                ({SCAVENGE_STAMINA_COSTS.miss}), gold{" "}
+                {GAMEPLAY_CONFIG.scavenging.challengeStaminaCostPercent.normal}%
+                ({SCAVENGE_STAMINA_COSTS.normal}), amber{" "}
+                {GAMEPLAY_CONFIG.scavenging.challengeStaminaCostPercent.bonus}%
+                ({SCAVENGE_STAMINA_COSTS.bonus}), pale center{" "}
+                {GAMEPLAY_CONFIG.scavenging.challengeStaminaCostPercent.perfect}%
+                ({SCAVENGE_STAMINA_COSTS.perfect}).
+              </li>
+              <li>
+                Gold gives a normal find. Amber adds 1 item. The pale center
+                adds 2 and avoids complications. Clicking outside gold gives
+                nothing and costs the full miss amount.
+              </li>
+              <li>
+                Landmark events repeat every{" "}
+                {GAMEPLAY_CONFIG.worldEvents.cycleDurationMs / 60_000} minutes
+                and last{" "}
+                {GAMEPLAY_CONFIG.worldEvents.activeDurationMs / 1_000} seconds.
+                Search the marked location for its bonus supply. A successful
+                search plus the listed support item completes the optional
+                crew task for +{GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}%
+                escape chance.
+              </li>
+            </ul>
+          </section>
+
+          <section className={styles.howToPlaySection}>
+            <h3>Stay alive</h3>
+            <ul>
+              <li>
+                You have {SURVIVAL_CONFIG.maxHealth} hearts. Below{" "}
+                {EXHAUSTION_STAMINA_THRESHOLD} stamina, you lose{" "}
+                {SURVIVAL_CONFIG.exhaustionDamage} heart every{" "}
+                {SURVIVAL_CONFIG.exhaustionDamageIntervalMs / 1_000} seconds.
+                Eat food to recover stamina; if you run out, you respawn with
+                full stamina.
+              </li>
+              <li>
+                Death drops your carried items at your location. You respawn
+                after {SURVIVAL_CONFIG.respawnDelayMs / 1_000} seconds with 1
+                heart and full stamina.
+              </li>
+              <li>
+                Eat coconuts for +{SURVIVAL_CONFIG.food.coconut.stamina} stamina.
+                Cook fresh fish with 1 driftwood; cooked fish restores +
+                {SURVIVAL_CONFIG.food.cooked_fish.stamina} stamina and +
+                {SURVIVAL_CONFIG.food.cooked_fish.health} heart.
+              </li>
+            </ul>
+          </section>
+
+          <section className={styles.howToPlaySection}>
+            <h3>Fish and craft</h3>
+            <ul>
+              <li>
+                Craft a fishing rod with 2 sticks and 3 vine fibers in Pack →
+                Recipes. Use it at water-side locations.
+              </li>
+              <li>
+                Craft tools, food, and boat materials from Pack → Recipes.
+                Select an item to eat, drop, or contribute to a crew objective.
+                When another player is with you, give them one item or the full
+                stack from your pack.
+              </li>
+              <li>
+                Use chat quick signals to share your location, scouting target,
+                or the material the crew needs next.
+              </li>
+            </ul>
+          </section>
+
+          <section className={styles.howToPlaySection}>
+            <h3>Build and escape</h3>
+            <ul>
+              <li>
+                Install a hull in the shared Boat builder to enable launch
+                voting. Steering, propulsion, and safety parts improve the
+                boat.
+              </li>
+              <li>
+                Every connected player must vote to launch. Offline players do
+                not block the launch.
+              </li>
+              <li>
+                Two optional crew objectives are chosen for each round. Search
+                each marked landmark successfully, then contribute its listed
+                materials; completing one adds{" "}
+                {GAMEPLAY_CONFIG.crewObjectives.escapeBonus}% escape chance.
+              </li>
+              <li>
+                The shared rescue beacon needs 3 driftwood, 2 rope, and 1 shell.
+                Completing it adds 8% to the crew&apos;s escape chance.
+              </li>
+            </ul>
+          </section>
+        </div>
+
+        <footer className={styles.howToPlayFooter}>
+          <button
+            className={styles.howToPlayDone}
+            onClick={onClose}
+            ref={footerCloseButtonRef}
+            type="button"
+          >
+            Close guide
+          </button>
+        </footer>
       </section>
     </motion.div>
   );

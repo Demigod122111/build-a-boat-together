@@ -1,8 +1,10 @@
+import Image from "next/image";
 import { Suspense } from "react";
 import {
   MAX_PLAYERS_PER_ROOM,
   MIN_PLAYERS_TO_START,
 } from "@/lib/room-config";
+import { SITE_DESCRIPTION, SITE_URL } from "@/lib/seo";
 import RoomActions from "./room-actions";
 import styles from "./page.module.css";
 
@@ -49,24 +51,15 @@ function ArrowIcon() {
   );
 }
 
-function BoatMark() {
+function GameLogo({ className }: { className: string }) {
   return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 44 44"
-      className={styles.boatMark}
-      fill="none"
-    >
-      <path d="M21 7v24" stroke="currentColor" strokeWidth="3" />
-      <path d="M18.5 10 8 26h10.5V10Z" fill="#F2C653" />
-      <path d="M23.5 14 35 27H23.5V14Z" fill="#F27A59" />
-      <path
-        d="M7 30c4 0 4 3 8 3s4-3 8-3 4 3 8 3 4-3 7-3"
-        stroke="currentColor"
-        strokeWidth="3"
-        strokeLinecap="round"
-      />
-    </svg>
+    <Image
+      alt=""
+      className={className}
+      height={48}
+      src="/logo.png"
+      width={48}
+    />
   );
 }
 
@@ -155,13 +148,35 @@ function BuildScene() {
 }
 
 export default function Home() {
+  const structuredData = {
+    "@context": "https://schema.org",
+    "@type": "VideoGame",
+    name: "Zosenshiyo",
+    description: SITE_DESCRIPTION,
+    url: SITE_URL.toString(),
+    gamePlatform: "Web browser",
+    genre: ["Cooperative survival", "Crafting"],
+    numberOfPlayers: {
+      "@type": "QuantitativeValue",
+      minValue: MIN_PLAYERS_TO_START,
+      maxValue: MAX_PLAYERS_PER_ROOM,
+    },
+    playMode: "CoOp",
+  };
+
   return (
     <main className={styles.page} id="top">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(structuredData).replace(/</g, "\\u003c"),
+        }}
+      />
       <div className={styles.shell}>
         <header className={styles.header}>
           <a className={styles.brand} href="#top" aria-label="Zosenshiyo home">
             <span className={styles.brandIcon}>
-              <BoatMark />
+              <GameLogo className={styles.boatMark} />
             </span>
             <span className={styles.brandName}>
               ZOSENSHIYO
@@ -334,7 +349,7 @@ export default function Home() {
             </div>
             <div className={styles.boardOutcome}>
               <span className={styles.outcomeMark} aria-hidden="true">
-                <BoatMark />
+                <GameLogo className={styles.boatMark} />
               </span>
               <span>Can your boat get everyone home?</span>
             </div>
@@ -344,7 +359,7 @@ export default function Home() {
 
         <footer className={styles.footer}>
           <a className={styles.footerBrand} href="#top">
-            <BoatMark />
+            <GameLogo className={styles.boatMark} />
             <span>ZOSENSHIYO</span>
           </a>
           <p>A short co-op island escape game.</p>

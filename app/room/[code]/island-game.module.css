@@ -278,6 +278,22 @@
   cursor: default;
 }
 
+.mapLocationLowStamina .mapLocationPin {
+  border-color: #785348;
+  background: #d7d0bc;
+  box-shadow: 1px 1px 0 rgb(24 58 54 / 45%);
+}
+
+.mapLocationLowStamina .mapLocationPin>span:first-child {
+  border-color: #785348;
+  background: var(--game-coral);
+}
+
+.mapLocationLowStamina .mapLocationLabel {
+  border-color: #9c4a36;
+  background: #f5ded5;
+}
+
 .mapLocation:focus-visible {
   outline: 3px solid var(--game-coral);
   outline-offset: 3px;
@@ -334,6 +350,7 @@
 }
 
 .mapLocationPin {
+  position: relative;
   display: grid;
   width: 25px;
   height: 25px;
@@ -355,6 +372,24 @@
   border: 2px solid var(--game-ink);
   border-radius: 50%;
   background: var(--game-cream);
+}
+
+.locationStaminaIcon {
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  display: grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border: 1px solid var(--game-ink);
+  border-radius: 50%;
+  background: var(--game-coral);
+  color: #fffaf0;
+  font-size: 10px;
+  font-weight: 950;
+  line-height: 1;
+  transform: rotate(45deg);
 }
 
 .mapLocationLabel {
@@ -386,6 +421,13 @@
   color: #b74931;
   font-size: 9px;
   letter-spacing: 0.08em;
+}
+
+.locationStaminaWarning {
+  color: #a83e2b;
+  font-size: 8px;
+  font-weight: 950;
+  letter-spacing: 0.04em;
 }
 
 .mapLocation:not(:disabled):hover .mapLocationPin {
@@ -599,6 +641,33 @@
   line-height: 1;
 }
 
+.chatQuickPings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgb(24 58 54 / 22%);
+}
+
+.chatQuickPings button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 7px;
+  border: 1px solid rgb(24 58 54 / 35%);
+  border-radius: 6px;
+  background: #e8f0df;
+  color: var(--game-ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 850;
+  overflow-wrap: anywhere;
+}
+
+.chatQuickPings button:hover {
+  background: var(--game-mint);
+}
+
 .chatMessageList {
   display: flex;
   min-height: 0;
@@ -735,7 +804,8 @@
 
 .chatToggle:focus-visible,
 .chatClose:focus-visible,
-.chatSend:focus-visible {
+.chatSend:focus-visible,
+.chatQuickPings button:focus-visible {
   outline: 3px solid var(--game-coral);
   outline-offset: 2px;
 }
@@ -2127,6 +2197,7 @@
 .inventoryToggle:focus-visible,
 .inventoryAction:focus-visible,
 .inventoryDropAction:focus-visible,
+.inventoryTransferActions button:focus-visible,
 .locationActionToggle:focus-visible,
 .quickAction:focus-visible,
 .boatRecipeButton:focus-visible,
@@ -2414,6 +2485,50 @@
   width: 100%;
   flex-wrap: wrap;
   gap: 7px;
+}
+
+.inventoryTransferActions {
+  display: grid;
+  width: 100%;
+  gap: 5px;
+}
+
+.inventoryTransferActions>div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid rgb(24 58 54 / 18%);
+  border-radius: 7px;
+  background: rgb(255 253 244 / 72%);
+}
+
+.inventoryTransferActions span {
+  min-width: 0;
+  flex: 1;
+  color: var(--game-teal);
+  font-size: 9px;
+  font-weight: 850;
+}
+
+.inventoryTransferActions button {
+  min-width: 38px;
+  min-height: 30px;
+  padding: 4px 7px;
+  border: 1px solid var(--game-ink);
+  border-radius: 6px;
+  background: var(--game-paper);
+  color: var(--game-ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 900;
+}
+
+.inventoryTransferActions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .inventoryActions .inventoryAction {
@@ -4079,6 +4194,12 @@
   }
 }
 
+@media (max-width: 420px) {
+  .worldEventBanner {
+    top: calc(max(16px, env(safe-area-inset-top)) + 174px);
+  }
+}
+
 @media (max-height: 520px) {
 
   .storyCaption,
@@ -4273,5 +4394,516 @@
   .survivalPanel {
     grid-area: health;
     justify-self: start;
+  }
+}
+
+.worldEventBanner {
+  position: absolute;
+  z-index: 4;
+  top: calc(max(16px, env(safe-area-inset-top)) + 102px);
+  left: 50%;
+  display: grid;
+  width: min(330px, calc(100vw - 32px));
+  gap: 4px;
+  padding: 10px 12px;
+  border: 2px solid var(--game-ink);
+  border-radius: 10px;
+  background: var(--game-sun);
+  box-shadow: 3px 3px 0 var(--game-ink);
+  color: var(--game-ink);
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.worldEventTopline,
+.crewProjectHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.worldEventTopline {
+  color: #5d4920;
+  font-size: 8px;
+  font-weight: 950;
+  letter-spacing: 0.1em;
+}
+
+.worldEventBanner>strong {
+  font-size: 14px;
+  font-weight: 950;
+}
+
+.worldEventBanner>span,
+.worldEventBanner>p {
+  margin: 0;
+  color: #46564c;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.worldEventBanner>.worldEventTask {
+  padding-top: 4px;
+  border-top: 1px solid rgb(24 58 54 / 18%);
+  color: #263d35;
+  font-weight: 800;
+}
+
+.crewProject {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid rgb(24 58 54 / 35%);
+  border-radius: 9px;
+  background: #e8f0df;
+}
+
+.crewProjectHeading h3 {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 950;
+}
+
+.crewProjectHeading>span {
+  padding: 4px 7px;
+  border-radius: 99px;
+  background: var(--game-mint);
+  font-size: 9px;
+  font-weight: 950;
+}
+
+.crewProject>p {
+  margin: 0;
+  color: #46564c;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.crewProjectMaterials {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.crewProjectMaterials>span {
+  display: grid;
+  gap: 3px;
+  padding: 5px;
+  border-radius: 6px;
+  background: var(--game-cream);
+  font-size: 8px;
+  line-height: 1.25;
+}
+
+.crewProjectMaterials strong {
+  color: var(--game-teal);
+  font-size: 10px;
+}
+
+.crewProject>small {
+  color: var(--game-muted);
+  font-size: 9px;
+}
+
+.crewObjectiveBoard {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid rgb(24 58 54 / 35%);
+  border-radius: 9px;
+  background: #f2ead5;
+}
+
+.crewObjectiveBoard>p {
+  margin: 0;
+  color: #46564c;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.crewObjectiveList {
+  display: grid;
+  gap: 7px;
+}
+
+.crewObjectiveCard {
+  display: grid;
+  gap: 5px;
+  padding: 8px;
+  border: 1px solid rgb(24 58 54 / 20%);
+  border-radius: 7px;
+  background: var(--game-cream);
+}
+
+.crewObjectiveCard[data-complete="true"] {
+  border-color: rgb(33 104 70 / 60%);
+  background: #e8f0df;
+}
+
+.crewObjectiveHeading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.crewObjectiveHeading strong {
+  font-size: 10px;
+  font-weight: 950;
+}
+
+.crewObjectiveHeading>span {
+  flex: none;
+  color: var(--game-teal);
+  font-size: 7px;
+  font-weight: 950;
+  letter-spacing: 0.04em;
+}
+
+.crewObjectiveCard>p {
+  margin: 0;
+  color: #46564c;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.crewObjectiveLocation,
+.crewObjectiveCard>small {
+  color: var(--game-muted);
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.crewObjectiveMaterials {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.crewObjectiveMaterials>span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 5px;
+  border-radius: 5px;
+  background: #f7f4e8;
+  font-size: 8px;
+}
+
+.crewObjectiveMaterials strong {
+  flex: none;
+  color: var(--game-teal);
+}
+
+.scavengeChallenge {
+  position: absolute;
+  z-index: 30;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(10 27 25 / 38%);
+}
+
+.scavengeChallengeCard {
+  display: grid;
+  width: min(390px, 100%);
+  gap: 12px;
+  padding: 20px;
+  border: 3px solid var(--game-ink);
+  border-radius: 14px;
+  background: var(--game-cream);
+  box-shadow: 6px 6px 0 var(--game-ink);
+  color: var(--game-ink);
+}
+
+.scavengeChallengeHeading {
+  display: grid;
+  gap: 3px;
+}
+
+.scavengeChallengeHeading>span {
+  color: var(--game-teal);
+  font-size: 8px;
+  font-weight: 950;
+  letter-spacing: 0.12em;
+}
+
+.scavengeChallengeHeading>strong {
+  font-size: 11px;
+}
+
+.scavengeChallengeCard>h2 {
+  margin: 0;
+  font-family: "Arial Black", "Trebuchet MS", sans-serif;
+  font-size: 25px;
+  font-weight: 950;
+  letter-spacing: -0.06em;
+}
+
+.scavengeChallengeCard>p {
+  margin: -7px 0 1px;
+  color: var(--game-muted);
+  font-size: 11px;
+}
+
+.scavengeMeter {
+  position: relative;
+  height: 22px;
+  overflow: hidden;
+  border: 2px solid var(--game-ink);
+  border-radius: 99px;
+  background: #ced7c8;
+}
+
+.scavengeTargetBand {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--game-sun);
+  box-shadow: inset 0 0 0 1px rgb(24 58 54 / 30%);
+}
+
+.scavengeBonusBand,
+.scavengePerfectBand {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.scavengeBonusBand {
+  background: var(--game-coral);
+  box-shadow: inset 0 0 0 1px rgb(24 58 54 / 45%);
+}
+
+.scavengePerfectBand {
+  background: var(--game-mint);
+  box-shadow: inset 0 0 0 1px var(--game-ink);
+}
+
+.scavengeMarker {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 4px;
+  border: 1px solid var(--game-cream);
+  background: var(--game-coral);
+  box-shadow: 0 0 0 1px var(--game-ink);
+  transform: translateX(-50%);
+}
+
+.scavengeGrabButton {
+  min-height: 48px;
+  border: 2px solid var(--game-ink);
+  border-radius: 8px;
+  background: var(--game-teal);
+  box-shadow: 3px 3px 0 var(--game-ink);
+  color: white;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 950;
+  letter-spacing: 0.08em;
+}
+
+.scavengeGrabButton:not(:disabled):hover {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 var(--game-ink);
+}
+
+.howToPlayButton {
+  width: 100%;
+  min-height: 38px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--game-ink);
+  border-radius: 7px;
+  background: #e8f0df;
+  box-shadow: 2px 2px 0 var(--game-ink);
+  color: var(--game-teal);
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 950;
+  letter-spacing: 0.08em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.howToPlayButton:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--game-ink);
+}
+
+.howToPlayBackdrop {
+  position: fixed;
+  z-index: 200;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: max(16px, env(safe-area-inset-top)) 14px
+    max(16px, env(safe-area-inset-bottom));
+  background: rgb(7 22 24 / 76%);
+  backdrop-filter: blur(5px);
+}
+
+.howToPlayModal {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(700px, 100%);
+  max-height: min(840px, 88dvh);
+  min-height: 0;
+  padding: clamp(16px, 3vw, 24px);
+  border: 2px solid #d6c48f;
+  border-radius: 13px;
+  background: var(--game-cream);
+  box-shadow: 7px 7px 0 var(--game-ink);
+  color: var(--game-ink);
+}
+
+.howToPlayHeading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.howToPlayHeading h2 {
+  margin: 0;
+  font-size: clamp(22px, 4vw, 30px);
+  font-weight: 950;
+  line-height: 1.1;
+}
+
+.howToPlayClose {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--game-ink);
+  border-radius: 7px;
+  background: var(--game-paper);
+  color: var(--game-ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 22px;
+  line-height: 1;
+}
+
+.howToPlaySections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 9px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 5px 8px 1px;
+}
+
+.howToPlaySection {
+  padding: 12px;
+  border: 1px solid rgb(24 58 54 / 25%);
+  border-radius: 8px;
+  background: #e8f0df;
+}
+
+.howToPlaySection h3 {
+  margin: 0;
+  color: var(--game-teal);
+  font-size: 12px;
+  font-weight: 950;
+}
+
+.howToPlaySection ul {
+  display: grid;
+  gap: 7px;
+  margin: 8px 0 0;
+  padding-left: 17px;
+  color: #46564c;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.howToPlaySection li::marker {
+  color: var(--game-coral);
+}
+
+.howToPlayFooter {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 12px;
+}
+
+.howToPlayDone {
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid var(--game-ink);
+  border-radius: 7px;
+  background: var(--game-teal);
+  box-shadow: 2px 2px 0 var(--game-ink);
+  color: white;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 900;
+}
+
+@media (max-width: 540px) {
+  .howToPlayModal {
+    max-height: 90dvh;
+    padding: 14px;
+  }
+
+  .howToPlaySections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 540px) {
+  .worldEventBanner {
+    top: calc(max(16px, env(safe-area-inset-top)) + 128px);
+    width: min(290px, calc(100vw - 28px));
+  }
+
+  .worldEventBanner>p:not(.worldEventTask) {
+    display: none;
+  }
+
+  .worldEventBanner>.worldEventTask {
+    display: block;
+    font-size: 8px;
+  }
+
+  .scavengeChallengeCard {
+    gap: 10px;
+    padding: 16px;
+  }
+}
+
+@media (max-height: 520px) {
+  .worldEventBanner {
+    top: 8px;
+    left: auto;
+    right: 12px;
+    width: min(260px, calc(100vw - 24px));
+    transform: none;
+  }
+
+  .worldEventBanner>p:not(.worldEventTask) {
+    display: none;
+  }
+
+  .scavengeChallengeCard {
+    width: min(360px, 100%);
+    gap: 8px;
+    padding: 12px;
   }
 }

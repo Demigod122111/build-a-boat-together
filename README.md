@@ -33,6 +33,17 @@ npm run worker:dev
 npm run dev
 ```
 
+### Search and room-link previews
+
+Set `NEXT_PUBLIC_SITE_URL` to the canonical public origin of the Next.js app
+before deploying (for example, `https://game.example.com`). It is used for
+canonical metadata, the sitemap, robots file, and absolute social-preview URLs;
+it is separate from the realtime Worker URL.
+
+The public landing page is indexable and included in the sitemap. Room invite
+pages are marked `noindex` and excluded from the sitemap, but still provide
+Open Graph and Twitter invite cards with the room code for link previews.
+
 Check the Worker with `curl http://localhost:8787/health`. The app runs at
 `http://localhost:3000`. To deploy the Worker:
 
@@ -148,13 +159,14 @@ Each recipient also gets their own current-location cooldown durations:
 
 Started-room snapshots also include `game`: its `phase` (`active` or
 `finished`), round `layoutSeed`, shared progress, `launchVotes`,
-`launchReadiness`, and—after launch—the shared `launchResult`. The seed drives
-server-side loot and launch rolls and selects a new deterministic island
-terrain layout on rematch. Launch rolls and results are stored for debugging
-and survive reconnects.
+`launchReadiness`, active scavenging challenges, the current island event,
+shared rescue-beacon progress, and—after launch—the shared `launchResult`.
+The seed drives server-side loot and launch rolls and selects a new
+deterministic island terrain layout on rematch. Launch rolls and results are
+stored for debugging and survive reconnects.
 
-The host starts with `{ "type": "start" }` once two or three players are
-connected. A player can update their display name, character, or skin tone with
+The host starts with `{ "type": "start" }` once the configured minimum number
+of players is connected (one by default, up to three). A player can update their display name, character, or skin tone with
 a `profile` command. After the room starts, a player requests their private pack
 with `{ "type": "inventory_request" }`. The Worker replies to that player's
 socket only with an `inventory_state` message containing a revision and 12
@@ -199,28 +211,75 @@ Wreck Shore send
 travel to non-neighboring locations, saves each player's location, and
 broadcasts it in room state. Location is retained across reconnects, and
 co-located players appear together at the same map point.
+If stamina is below the travel cost, nearby pins are marked as blocked and
+show the amount needed. Press `Escape` to open or close Settings; select
+`How to play` to open the full guide.
+
+Players standing at the same location can hand off one item or a full stack
+from the selected pack slot with
+`{ "type": "inventory_give", "slotIndex": 0, "quantity": 1, "targetClientId": "..." }`.
+Both players must be connected and alive, and the recipient must have room for
+the entire transfer; otherwise the Worker rejects it without changing either
+inventory.
 
 ### Location actions, drops, and crafting
 
 The island HUD provides location actions alongside the player's private pack.
-The quick-action buttons send `{ "type": "location_search" }` to search the current location for
-resources. Each named location has its own loot table, so forest trails yield
-foraged materials, rocky sites yield stone and rare minerals, and beaches yield
-shoreline supplies. Successful actions appear as short HUD toasts. At
-water-side and freshwater locations, players with a fishing rod can use
+Send `{ "type": "location_search" }` to start a short, location-themed timing
+challenge; resolve it with
+`{ "type": "location_challenge_resolve", "challengeId": "..." }`. The Worker
+sets the target time and judges the attempt, so clients cannot choose the loot
+or report a successful timing score. The wide gold band earns a normal find;
+the narrower amber band adds one item, while the tiny pale center adds two,
+avoids a complication, and costs no stamina. Search stamina costs are based on
+the 10-stamina base: a miss costs 100%, gold costs 80%, and amber costs 40%,
+with partial costs rounded down. The bands shift position on every attempt.
+The marker sweeps the meter three times per search. The grab button works at
+any time; clicking outside the gold band misses and awards no loot, while still
+spending the full search cost and cooldown. Each named location has its own loot
+table, so forest trails yield foraged materials, rocky sites yield stone and
+rare minerals, and beaches yield shoreline supplies.
+
+Every two minutes the island offers a 75-second event at a seeded landmark.
+Search there for its featured bonus supply; the HUD shows the location and
+remaining time. Each event also has two optional crew tasks: make a successful
+search at the landmark and deliver its listed support item there with
+`{ "type": "world_event_contribute", "itemId": "rope" }`. Completing both adds
+2% escape chance; missed events never block the game. At water-side and
+freshwater locations, players with a fishing rod can use
 `{ "type": "location_fish" }` to catch fish and other water rewards.
 The Worker enforces per-player, per-location cooldowns. Each recipient's room
 state includes `actionCooldowns` with the current `locationId` and remaining
 search/fishing milliseconds, so the HUD can show a countdown that stays accurate
 after travel or reconnect.
 
-By default, players have three hearts and 100 stamina. Searching costs 20
-stamina and traveling costs 30; when stamina reaches zero, exhaustion removes
-one heart every five seconds. Exhaustion death drops the whole pack at the
-player's current location. They recover after five seconds with one heart and
-full stamina. Coconuts restore 25 stamina; fresh fish must first be cooked with
-one driftwood, and cooked fish restores 40 stamina and one heart. These values
-are all adjustable in `SURVIVAL_CONFIG`.
+Two optional crew objectives are seeded for each round. Each requires a
+successful search at its named landmark plus the listed shared material
+contributions; any crew member can scout or donate. The boat builder shows
+scouting and material progress, and completing an objective adds 3% escape
+chance. Contribute using an objective ID from the current
+`game.crewObjectives.objectives` snapshot, for example:
+`{ "type": "crew_objective_contribute", "objectiveId": "reef_chart", "itemId": "shell" }`.
+These objectives are optional and do not gate crafting, boat building, or launch.
+
+The optional shared rescue beacon needs 3 driftwood, 2 rope, and 1 shell.
+Contribute a needed material from the selected inventory item with
+`{ "type": "crew_project_contribute", "itemId": "driftwood" }`. Contributions
+are removed from the contributor's private pack and tracked in shared game
+state. Completing the beacon adds an 8% escape bonus for the whole crew; these
+requirements and reward, along with scavenging and event timing, are tunable in
+`GAMEPLAY_CONFIG`; the seeded objective templates are in
+`CREW_OBJECTIVE_DEFINITIONS` in [`lib/room-config.ts`](./lib/room-config.ts).
+
+By default, players have three hearts and 100 stamina. Searching uses a 10
+stamina base for its result-tier costs; traveling costs 20. When stamina drops
+below the minimum needed to search or travel, exhaustion removes one heart
+every five seconds until the player recovers stamina or dies. Death drops the
+whole pack at the player's current location when there is room in the shared
+piles; otherwise the pack is kept through recovery. After five seconds, the
+player respawns with one heart and full stamina. Coconuts restore 25 stamina;
+fresh fish must first be cooked with one driftwood, and cooked fish restores 40
+stamina and one heart. These values are adjustable in `SURVIVAL_CONFIG`.
 
 Drop an item stack from your current inventory slot with
 `{ "type": "inventory_drop", "slotIndex": 0, "quantity": 1 }`. The item is
@@ -250,7 +309,8 @@ In-game chat is available after the round starts. Send
 `{ "type": "chat_send", "message": "Let's search the cove." }`; messages are
 limited to 300 characters and five sends per player every ten seconds. The
 latest 50 messages are included in each room state snapshot and restored after
-a reconnect.
+a reconnect. The chat panel also has quick signals for meeting up, scouting,
+and requesting the next objective material.
 
 ### Shared boat building
 
@@ -297,6 +357,8 @@ connection.
 ```ts
 import { connectToRoom } from "@/lib/realtime";
 import type { RoomData } from "@/lib/room-profile";
+import { CREW_OBJECTIVE_DEFINITIONS } from "@/lib/room-config";
+import type { InventoryItemId } from "@/lib/inventory";
 
 const roomCode = "A1B2C3";
 const resumeTokenKey = `my-app-room-resume-token:${roomCode}`;
@@ -317,7 +379,31 @@ const unsubscribe = room.onState((state) => {
 
 room.send({ type: "start" });
 room.send({ type: "inventory_request" });
+room.send({
+  type: "inventory_give",
+  slotIndex: 0,
+  quantity: 1,
+  targetClientId: "crew-client-id",
+});
 room.send({ type: "location_search" });
+const objective = room.state.game?.crewObjectives?.objectives[0];
+const objectiveItemId = objective
+  ? Object.keys(CREW_OBJECTIVE_DEFINITIONS[objective.id].requirements)[0]
+  : undefined;
+if (objective && objectiveItemId) {
+  room.send({
+    type: "crew_objective_contribute",
+    objectiveId: objective.id,
+    itemId: objectiveItemId as InventoryItemId,
+  });
+}
+const activeEvent = room.state.game?.worldEvent;
+if (activeEvent) {
+  room.send({
+    type: "world_event_contribute",
+    itemId: activeEvent.supportItemId,
+  });
+}
 room.send({ type: "inventory_consume", slotIndex: 0 });
 room.send({ type: "inventory_craft", recipeId: "fishing_rod" });
 room.send({ type: "boat_install", recipeId: "log_raft" });

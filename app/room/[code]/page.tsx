@@ -1,9 +1,50 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
+import type { Metadata } from "next";
 import RoomLobby from "./room-lobby";
 import styles from "./room.module.css";
 
 const ROOM_CODE_PATTERN = /^[A-Za-z0-9]{6}$/;
+const ROOM_INVITE_TITLE = "Join a Zosenshiyo crew";
+const ROOM_INVITE_DESCRIPTION =
+  "A friend invited you to a co-op island escape. Scavenge, build one shared boat, and launch together.";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ code: string }>;
+}): Promise<Metadata> {
+  const { code } = await params;
+  if (!ROOM_CODE_PATTERN.test(code)) {
+    notFound();
+  }
+
+  const inviteUrl = `/room/${code.toUpperCase()}`;
+
+  return {
+    title: ROOM_INVITE_TITLE,
+    description: ROOM_INVITE_DESCRIPTION,
+    alternates: {
+      canonical: null,
+    },
+    openGraph: {
+      type: "website",
+      siteName: "Zosenshiyo",
+      title: ROOM_INVITE_TITLE,
+      description: ROOM_INVITE_DESCRIPTION,
+      url: inviteUrl,
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: ROOM_INVITE_TITLE,
+      description: ROOM_INVITE_DESCRIPTION,
+    },
+    robots: {
+      index: false,
+      follow: false,
+    },
+  };
+}
 
 export default function RoomPage({
   params,

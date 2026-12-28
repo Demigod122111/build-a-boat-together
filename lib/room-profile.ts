@@ -1,6 +1,9 @@
 import {
+  CREW_OBJECTIVE_DEFINITIONS,
+  GAMEPLAY_CONFIG,
   MAX_PLAYERS_PER_ROOM,
   SURVIVAL_CONFIG,
+  type CrewObjectiveId,
 } from "./room-config";
 import {
   isIslandLocationId,
@@ -14,7 +17,9 @@ import {
 } from "./boat";
 import {
   isLocationItemDrop,
+  isInventoryItemId,
   MAX_DEATH_LOCATION_DROPS,
+  type InventoryItemId,
   type InventoryRecipeId,
   type InventoryStateMessage,
   type LocationItemDrop,
@@ -146,12 +151,72 @@ export interface LaunchResult {
   summary: string;
 }
 
+export type ScavengeChallengeKind =
+  | "forest"
+  | "freshwater"
+  | "rocky"
+  | "shore"
+  | "water"
+  | "cave";
+
+export interface ScavengeChallenge {
+  challengeId: string;
+  clientId: string;
+  locationId: IslandLocationId;
+  kind: ScavengeChallengeKind;
+  startedAt: number;
+  targetAt: number;
+  expiresAt: number;
+  windowMs: number;
+}
+
+export interface WorldEvent {
+  id: string;
+  locationId: IslandLocationId;
+  title: string;
+  description: string;
+  bonusItemId: InventoryItemId;
+  taskDescription: string;
+  supportItemId: InventoryItemId;
+  endsAt: number;
+}
+
+export interface WorldEventProgress {
+  eventId: string;
+  scoutedBy: string[];
+  suppliedBy: string[];
+  completed: boolean;
+}
+
+export interface CrewProjectState {
+  contributions: Partial<Record<InventoryItemId, number>>;
+  contributors: string[];
+  completed: boolean;
+}
+
+export interface CrewObjectiveProgress {
+  id: CrewObjectiveId;
+  scoutedBy: string[];
+  contributions: Partial<Record<InventoryItemId, number>>;
+  contributors: string[];
+  completed: boolean;
+}
+
+export interface CrewObjectivesState {
+  objectives: CrewObjectiveProgress[];
+}
+
 export interface RoomGameState {
   phase: GamePhase;
   layoutSeed: number;
   progress: GameProgress;
   launchVotes: string[];
   launchReadiness: LaunchReadiness;
+  activeChallenges?: ScavengeChallenge[];
+  worldEvent?: WorldEvent | null;
+  worldEventProgress?: WorldEventProgress | null;
+  crewProject?: CrewProjectState;
+  crewObjectives?: CrewObjectivesState;
   launchResult?: LaunchResult;
 }
 
@@ -190,9 +255,23 @@ export type RoomCommand =
   | { type: "inventory_request" }
   | { type: "inventory_move"; fromSlot: number; toSlot: number }
   | { type: "inventory_drop"; slotIndex: number; quantity: number }
+  | {
+      type: "inventory_give";
+      slotIndex: number;
+      quantity: number;
+      targetClientId: string;
+    }
   | { type: "inventory_consume"; slotIndex: number }
   | { type: "location_search" }
+  | { type: "location_challenge_resolve"; challengeId: string }
   | { type: "location_fish" }
+  | { type: "crew_project_contribute"; itemId: InventoryItemId }
+  | {
+      type: "crew_objective_contribute";
+      objectiveId: CrewObjectiveId;
+      itemId: InventoryItemId;
+    }
+  | { type: "world_event_contribute"; itemId: InventoryItemId }
   | { type: "location_pickup"; dropId: string }
   | { type: "inventory_craft"; recipeId: InventoryRecipeId }
   | { type: "boat_install"; recipeId: BoatComponentRecipeId }
@@ -481,10 +560,206 @@ export function isRoomGameState(value: unknown): value is RoomGameState {
     ) &&
     new Set(value.launchVotes).size === value.launchVotes.length &&
     isLaunchReadiness(value.launchReadiness) &&
+    (!("activeChallenges" in value) ||
+      (Array.isArray(value.activeChallenges) &&
+        value.activeChallenges.length <= MAX_PLAYERS_PER_ROOM &&
+        value.activeChallenges.every(isScavengeChallenge))) &&
+    (!("worldEvent" in value) ||
+      value.worldEvent === null ||
+      isWorldEvent(value.worldEvent)) &&
+    (!("worldEventProgress" in value) ||
+      value.worldEventProgress === null ||
+      isWorldEventProgress(value.worldEventProgress)) &&
+    (!("crewProject" in value) || isCrewProjectState(value.crewProject)) &&
+    (!("crewObjectives" in value) ||
+      isCrewObjectivesState(value.crewObjectives)) &&
     (!("launchResult" in value) ||
       launchResult === undefined ||
       isLaunchResult(launchResult)) &&
     (value.phase !== "finished" || isLaunchResult(launchResult))
+  );
+}
+
+export function isScavengeChallenge(
+  value: unknown,
+): value is ScavengeChallenge {
+  return (
+    isRecord(value) &&
+    typeof value.challengeId === "string" &&
+    value.challengeId.length > 0 &&
+    value.challengeId.length <= 128 &&
+    typeof value.clientId === "string" &&
+    value.clientId.length > 0 &&
+    value.clientId.length <= 128 &&
+    isIslandLocationId(value.locationId) &&
+    (value.kind === "forest" ||
+      value.kind === "freshwater" ||
+      value.kind === "rocky" ||
+      value.kind === "shore" ||
+      value.kind === "water" ||
+      value.kind === "cave") &&
+    isUnsignedInteger(value.startedAt) &&
+    isUnsignedInteger(value.targetAt) &&
+    isUnsignedInteger(value.expiresAt) &&
+    typeof value.windowMs === "number" &&
+    Number.isSafeInteger(value.windowMs) &&
+    value.startedAt < value.targetAt &&
+    value.targetAt <= value.expiresAt &&
+    value.windowMs === GAMEPLAY_CONFIG.scavenging.challengeWindowMs &&
+    (value.expiresAt - value.targetAt === value.windowMs / 2 ||
+      (value.expiresAt - value.startedAt ===
+        GAMEPLAY_CONFIG.scavenging.challengeDurationMs &&
+        value.targetAt - value.startedAt >= value.windowMs / 2 &&
+        value.targetAt - value.startedAt <=
+          GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs -
+            value.windowMs / 2) ||
+      (value.expiresAt - value.startedAt ===
+        GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs &&
+        value.targetAt - value.startedAt >= value.windowMs / 2 &&
+        value.expiresAt - value.targetAt >= value.windowMs / 2))
+  );
+}
+
+export function isWorldEvent(value: unknown): value is WorldEvent {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    value.id.length <= 64 &&
+    isIslandLocationId(value.locationId) &&
+    typeof value.title === "string" &&
+    value.title.length > 0 &&
+    value.title.length <= 80 &&
+    typeof value.description === "string" &&
+    value.description.length > 0 &&
+    value.description.length <= 200 &&
+    isInventoryItemId(value.bonusItemId) &&
+    typeof value.taskDescription === "string" &&
+    value.taskDescription.length > 0 &&
+    value.taskDescription.length <= 200 &&
+    isInventoryItemId(value.supportItemId) &&
+    isUnsignedInteger(value.endsAt)
+  );
+}
+
+export function isWorldEventProgress(
+  value: unknown,
+): value is WorldEventProgress {
+  return (
+    isRecord(value) &&
+    typeof value.eventId === "string" &&
+    value.eventId.length > 0 &&
+    value.eventId.length <= 64 &&
+    isUniqueClientIdList(value.scoutedBy) &&
+    isUniqueClientIdList(value.suppliedBy) &&
+    typeof value.completed === "boolean" &&
+    value.completed ===
+      (value.scoutedBy.length > 0 && value.suppliedBy.length > 0)
+  );
+}
+
+export function isCrewObjectivesState(
+  value: unknown,
+): value is CrewObjectivesState {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.objectives) &&
+    value.objectives.length === GAMEPLAY_CONFIG.crewObjectives.countPerRound &&
+    value.objectives.every(isCrewObjectiveProgress) &&
+    new Set(value.objectives.map((objective) => objective.id)).size ===
+      value.objectives.length
+  );
+}
+
+function isCrewObjectiveProgress(
+  value: unknown,
+): value is CrewObjectiveProgress {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    !Object.prototype.hasOwnProperty.call(CREW_OBJECTIVE_DEFINITIONS, value.id) ||
+    !isUniqueClientIdList(value.scoutedBy) ||
+    !isUniqueClientIdList(value.contributors) ||
+    !isRecord(value.contributions) ||
+    typeof value.completed !== "boolean"
+  ) {
+    return false;
+  }
+
+  const definition =
+    CREW_OBJECTIVE_DEFINITIONS[value.id as CrewObjectiveId];
+  const requirements = definition.requirements;
+  const contributions = value.contributions;
+  const entries = Object.entries(contributions);
+  const materialsComplete = Object.entries(requirements).every(
+    ([itemId, quantity]) =>
+      contributions[itemId as InventoryItemId] === quantity,
+  );
+  return (
+    entries.every(
+      ([itemId, quantity]) =>
+        isInventoryItemId(itemId) &&
+        Object.prototype.hasOwnProperty.call(requirements, itemId) &&
+        typeof quantity === "number" &&
+        Number.isSafeInteger(quantity) &&
+        quantity >= 0 &&
+        quantity <= requirements[itemId as keyof typeof requirements],
+    ) &&
+    value.completed === (value.scoutedBy.length > 0 && materialsComplete)
+  );
+}
+
+function isUniqueClientIdList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_PLAYERS_PER_ROOM &&
+    value.every(
+      (clientId) =>
+        typeof clientId === "string" &&
+        clientId.length > 0 &&
+        clientId.length <= 128,
+    ) &&
+    new Set(value).size === value.length
+  );
+}
+
+export function isCrewProjectState(value: unknown): value is CrewProjectState {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.contributions) ||
+    !Array.isArray(value.contributors) ||
+    value.contributors.length > MAX_PLAYERS_PER_ROOM ||
+    !value.contributors.every(
+      (clientId) =>
+        typeof clientId === "string" &&
+        clientId.length > 0 &&
+        clientId.length <= 128,
+    ) ||
+    new Set(value.contributors).size !== value.contributors.length ||
+    typeof value.completed !== "boolean"
+  ) {
+    return false;
+  }
+
+  const entries = Object.entries(value.contributions);
+  const contributions = value.contributions;
+  return (
+    entries.every(
+      ([itemId, quantity]) =>
+        isInventoryItemId(itemId) &&
+        itemId in GAMEPLAY_CONFIG.crewProject.requirements &&
+        typeof quantity === "number" &&
+        Number.isSafeInteger(quantity) &&
+        quantity >= 0 &&
+        quantity <=
+          GAMEPLAY_CONFIG.crewProject.requirements[
+            itemId as keyof typeof GAMEPLAY_CONFIG.crewProject.requirements
+          ],
+    ) &&
+    value.completed ===
+      Object.entries(GAMEPLAY_CONFIG.crewProject.requirements).every(
+        ([itemId, quantity]) => contributions[itemId] === quantity,
+      )
   );
 }
 

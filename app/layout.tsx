@@ -1,5 +1,9 @@
 import type { Metadata } from "next";
-import { SITE_DESCRIPTION, SITE_URL } from "@/lib/seo";
+import {
+  SITE_DESCRIPTION,
+  SITE_URL,
+  SOCIAL_PREVIEW_IMAGE,
+} from "@/lib/seo";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -21,11 +25,13 @@ export const metadata: Metadata = {
     description: SITE_DESCRIPTION,
     locale: "en_US",
     url: "/",
+    images: [SOCIAL_PREVIEW_IMAGE],
   },
   twitter: {
     card: "summary_large_image",
     title: "Zosenshiyo — Co-op Island Escape Game",
     description: SITE_DESCRIPTION,
+    images: [SOCIAL_PREVIEW_IMAGE],
   },
   robots: {
     index: true,

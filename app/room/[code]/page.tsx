@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
+import { SOCIAL_PREVIEW_IMAGE } from "@/lib/seo";
 import RoomLobby from "./room-lobby";
 import styles from "./room.module.css";
 
@@ -33,11 +34,13 @@ export async function generateMetadata({
       title: ROOM_INVITE_TITLE,
       description: ROOM_INVITE_DESCRIPTION,
       url: inviteUrl,
+      images: [SOCIAL_PREVIEW_IMAGE],
     },
     twitter: {
       card: "summary_large_image",
       title: ROOM_INVITE_TITLE,
       description: ROOM_INVITE_DESCRIPTION,
+      images: [SOCIAL_PREVIEW_IMAGE],
     },
     robots: {
       index: false,

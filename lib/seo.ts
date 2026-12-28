@@ -15,3 +15,9 @@ export const SITE_URL = new URL(parsedSiteUrl.origin);
 export const SITE_DESCRIPTION =
   `A ${MIN_PLAYERS_TO_START}–${MAX_PLAYERS_PER_ROOM} player co-op island escape game. ` +
   "Scavenge for supplies, build one shared boat, and choose when to launch.";
+export const SOCIAL_PREVIEW_IMAGE = {
+  url: "/share-preview.png",
+  width: 1200,
+  height: 630,
+  alt: "Zosenshiyo, a cooperative island escape game: scavenge, build one shared boat, and escape together.",
+};

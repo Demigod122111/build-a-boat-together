@@ -42,7 +42,9 @@ it is separate from the realtime Worker URL.
 
 The public landing page is indexable and included in the sitemap. Room invite
 pages are marked `noindex` and excluded from the sitemap, but still provide
-Open Graph and Twitter invite cards with the room code for link previews.
+Open Graph and Twitter invite metadata. Both use the stable, public
+`/share-preview.png` image so messaging apps can fetch the branded preview
+directly; room titles and descriptions identify the invite.
 
 Check the Worker with `curl http://localhost:8787/health`. The app runs at
 `http://localhost:3000`. To deploy the Worker:

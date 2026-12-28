@@ -4514,7 +4514,7 @@
 
 .worldEventCollapsed {
   position: absolute;
-  z-index: 1;
+  z-index: 3;
   top: calc(max(16px, env(safe-area-inset-top)) + 102px);
   right: max(16px, env(safe-area-inset-right));
   width: 40px;

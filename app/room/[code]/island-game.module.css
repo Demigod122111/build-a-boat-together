@@ -468,7 +468,7 @@
 
 .hud {
   position: absolute;
-  z-index: 2;
+  z-index: 4;
   inset: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) auto max(16px, env(safe-area-inset-left));
   display: flex;
   align-items: flex-start;

@@ -4242,16 +4242,6 @@
   }
 }
 
-@media (max-width: 420px) {
-  .worldEventBanner {
-    top: calc(max(16px, env(safe-area-inset-top)) + 174px);
-  }
-
-  .worldEventCollapsed {
-    top: calc(max(16px, env(safe-area-inset-top)) + 174px);
-  }
-}
-
 @media (max-height: 520px) {
 
   .storyCaption,
@@ -5039,12 +5029,12 @@
 
 @media (max-width: 540px) {
   .worldEventBanner {
-    top: calc(max(16px, env(safe-area-inset-top)) + 128px);
+    top: calc(max(16px, env(safe-area-inset-top)) + 160px);
     width: min(290px, calc(100vw - 28px));
   }
 
   .worldEventCollapsed {
-    top: calc(max(16px, env(safe-area-inset-top)) + 128px);
+    top: calc(max(16px, env(safe-area-inset-top)) + 160px);
   }
 
   .worldEventBanner>p:not(.worldEventTask) {
@@ -5059,6 +5049,16 @@
   .scavengeChallengeCard {
     gap: 10px;
     padding: 16px;
+  }
+}
+
+@media (max-width: 420px) {
+  .worldEventBanner {
+    top: calc(max(16px, env(safe-area-inset-top)) + 206px);
+  }
+
+  .worldEventCollapsed {
+    top: calc(max(16px, env(safe-area-inset-top)) + 206px);
   }
 }
 

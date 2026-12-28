@@ -4398,7 +4398,11 @@
     gap: 4px;
   }
 
-  .dockButtons > .locationActionToggle:first-child,
+  .dockButtons > .locationActionToggle:first-child {
+    flex: 0.8 1 0;
+    justify-content: center;
+  }
+
   .dockButtons > .boatToggle {
     flex: 1 1 0;
     justify-content: center;
@@ -4510,7 +4514,7 @@
 
 .worldEventCollapsed {
   position: absolute;
-  z-index: 3;
+  z-index: 1;
   top: calc(max(16px, env(safe-area-inset-top)) + 102px);
   right: max(16px, env(safe-area-inset-right));
   width: 40px;

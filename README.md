@@ -272,6 +272,8 @@ state. Completing the beacon adds an 8% escape bonus for the whole crew; these
 requirements and reward, along with scavenging and event timing, are tunable in
 `GAMEPLAY_CONFIG`; the seeded objective templates are in
 `CREW_OBJECTIVE_DEFINITIONS` in [`lib/room-config.ts`](./lib/room-config.ts).
+When the rescue beacon, a crew objective, or an event task is completed, the
+Worker broadcasts a `game_action_result` announcement to the connected crew.
 
 By default, players have three hearts and 100 stamina. Searching uses a 10
 stamina base for its result-tier costs; traveling costs 20. When stamina drops

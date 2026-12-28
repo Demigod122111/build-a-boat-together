@@ -108,6 +108,9 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
   const [editingProfile, setEditingProfile] = useState(false);
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("idle");
+  const [connectionNoticeDismissed, setConnectionNoticeDismissed] =
+    useState(false);
+  const [reconnectUnavailable, setReconnectUnavailable] = useState(false);
   const [connectionAttempt, setConnectionAttempt] = useState(0);
   const [recoveryPhase, setRecoveryPhase] = useState<RecoveryPhase>("idle");
   const [connectedClientId, setConnectedClientId] = useState<string | null>(
@@ -122,11 +125,15 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
   const [inventoryError, setInventoryError] = useState("");
   const [gameError, setGameError] = useState("");
   const [gameMessage, setGameMessage] = useState("");
+  const [gameMessageVersion, setGameMessageVersion] = useState(0);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [moderationNotice, setModerationNotice] =
     useState<ModerationNotice | null>(null);
   const moderationNoticeButtonRef = useRef<HTMLButtonElement>(null);
+  const reconnectButtonRef = useRef<HTMLButtonElement>(null);
+  const dismissReconnectNoticeButtonRef = useRef<HTMLButtonElement>(null);
+  const reconnectRowButtonRef = useRef<HTMLButtonElement>(null);
   const profileRef = useRef<PlayerProfile | null>(null);
   const roomRef = useRef<RealtimeRoom<RoomData> | null>(null);
   const roomStateRef = useRef<RoomState | null>(null);
@@ -160,6 +167,8 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
     } catch (createError) {
       setRecoveryPhase("idle");
       setConnectionStatus("disconnected");
+      setConnectionNoticeDismissed(false);
+      setReconnectUnavailable(false);
       setError(getErrorMessage(createError));
     }
   }, [router]);
@@ -222,6 +231,8 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
         }
         setConnectedClientId(room.clientId);
         setModerationNotice(null);
+        setConnectionNoticeDismissed(false);
+        setReconnectUnavailable(false);
         setInventory(null);
         setInventoryError("");
         setTravelTransitions([]);
@@ -243,6 +254,7 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
             setGameError("");
           } else if (isRoomActionResultMessage(data)) {
             setGameMessage(data.message);
+            setGameMessageVersion((version) => version + 1);
             setGameError("");
             setInventoryError("");
           }
@@ -315,16 +327,19 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
             setGameError("");
             setGameMessage("");
             setInventoryError("");
+            setConnectionNoticeDismissed(false);
             if (closeEvent.code === 4001) {
               const message =
                 closeEvent.reason ||
                 "You were removed from this room by the host or a crew vote.";
+              setReconnectUnavailable(/banned/i.test(message));
               setModerationNotice({
                 type: /banned/i.test(message) ? "banned" : "removed",
                 message,
               });
               setError("");
             } else {
+              setReconnectUnavailable(false);
               setError(
                 "Connection lost. Rejoin this room to get back to your crew.",
               );
@@ -354,10 +369,14 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
         setRoomState(null);
         setInventory(null);
         setConnectionStatus("disconnected");
+        setConnectionNoticeDismissed(false);
         const message = getErrorMessage(connectionError);
         setError(message);
         if (/banned/i.test(message)) {
+          setReconnectUnavailable(true);
           setModerationNotice({ type: "banned", message });
+        } else {
+          setReconnectUnavailable(false);
         }
       });
 
@@ -581,6 +600,7 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
         onTravel={travelToLocation}
         actionError={gameError}
         actionMessage={gameMessage}
+        actionMessageVersion={gameMessageVersion}
         travelTransitions={travelTransitions}
         onLeaveRoom={() => router.replace("/")}
         droppedItems={roomState.droppedItems ?? []}
@@ -806,7 +826,9 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
                 Connecting to room {roomCode}…
               </p>
             )}
-            {profile && connectionStatus === "disconnected" && (
+            {profile &&
+              connectionStatus === "disconnected" &&
+              !reconnectUnavailable && (
               <div className={styles.reconnectRow}>
                 <p className={styles.statusLine}>You are not connected to this room.</p>
                 <button
@@ -814,9 +836,12 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
                   onClick={() => {
                     setError("");
                     setModerationNotice(null);
+                    setConnectionNoticeDismissed(false);
+                    setReconnectUnavailable(false);
                     setConnectionStatus("idle");
                     setConnectionAttempt((attempt) => attempt + 1);
                   }}
+                  ref={reconnectRowButtonRef}
                   type="button"
                 >
                   Rejoin room
@@ -1034,6 +1059,85 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
           </aside>
         </div>
       </div>
+      {profile &&
+        connectionStatus === "disconnected" &&
+        !reconnectUnavailable &&
+        !moderationNotice &&
+        !connectionNoticeDismissed && (
+          <div className={styles.moderationNoticeBackdrop}>
+            <section
+              aria-describedby="connection-notice-message"
+              aria-labelledby="connection-notice-title"
+              aria-modal="true"
+              className={styles.moderationNotice}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setConnectionNoticeDismissed(true);
+                  window.requestAnimationFrame(() =>
+                    reconnectRowButtonRef.current?.focus(),
+                  );
+                } else if (event.key === "Tab") {
+                  const reconnectButton = reconnectButtonRef.current;
+                  const dismissButton =
+                    dismissReconnectNoticeButtonRef.current;
+                  if (
+                    event.shiftKey &&
+                    document.activeElement === reconnectButton
+                  ) {
+                    event.preventDefault();
+                    dismissButton?.focus();
+                  } else if (
+                    !event.shiftKey &&
+                    document.activeElement === dismissButton
+                  ) {
+                    event.preventDefault();
+                    reconnectButton?.focus();
+                  }
+                }
+              }}
+              role="alertdialog"
+            >
+              <p className={styles.cardKicker}>CREW LINK LOST</p>
+              <h2 id="connection-notice-title">You got disconnected</h2>
+              <p id="connection-notice-message">
+                {error ||
+                  "Your connection to the room was interrupted. Reconnect to return to your crew."}
+              </p>
+              <div className={styles.connectionNoticeActions}>
+                <button
+                  autoFocus
+                  className={styles.primaryButton}
+                  onClick={() => {
+                    setError("");
+                    setModerationNotice(null);
+                    setConnectionNoticeDismissed(false);
+                    setReconnectUnavailable(false);
+                    setConnectionStatus("idle");
+                    setConnectionAttempt((attempt) => attempt + 1);
+                  }}
+                  ref={reconnectButtonRef}
+                  type="button"
+                >
+                  Reconnect to crew
+                </button>
+                <button
+                  className={styles.textButton}
+                  onClick={() => {
+                    setConnectionNoticeDismissed(true);
+                    window.requestAnimationFrame(() =>
+                      reconnectRowButtonRef.current?.focus(),
+                    );
+                  }}
+                  ref={dismissReconnectNoticeButtonRef}
+                  type="button"
+                >
+                  Not now
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
       {moderationNotice && (
         <div className={styles.moderationNoticeBackdrop}>
           <section

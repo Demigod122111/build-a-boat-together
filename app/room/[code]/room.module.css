@@ -769,3 +769,30 @@
   min-height: 42px;
   margin-top: 20px;
 }
+
+.connectionNoticeActions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.connectionNoticeActions button {
+  min-height: 44px;
+  margin-top: 0;
+}
+
+.connectionNoticeActions .primaryButton {
+  width: 100%;
+}
+
+@media (max-width: 420px) {
+  .connectionNoticeActions {
+    grid-template-columns: 1fr;
+  }
+
+  .connectionNoticeActions .textButton {
+    justify-self: center;
+  }
+}

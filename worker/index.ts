@@ -1658,7 +1658,7 @@ export class Room extends DurableObject<Env> {
     this.sendGameActionResult(
       targetSocket,
       targetAttachmentValue,
-      `${player.name} handed you ${command.quantity} × ${INVENTORY_ITEMS[sourceSlot.itemId].name}.`,
+      `You received ${command.quantity} × ${INVENTORY_ITEMS[sourceSlot.itemId].name} from ${player.name}.`,
     );
   }
 
@@ -1970,6 +1970,31 @@ export class Room extends DurableObject<Env> {
       worldEvent?.locationId === locationId &&
       worldEventProgress?.eventId === worldEvent.id &&
       worldEventProgress.completed;
+    const completedCrewObjectives = crewObjectives.objectives.filter(
+      (objective) =>
+        objective.completed &&
+        !session.crewObjectives.objectives.some(
+          (previous) =>
+            previous.id === objective.id && previous.completed,
+        ),
+    );
+    const completedWorldEventTask =
+      eventTaskCompleted &&
+      !activeEventProgress?.completed &&
+      worldEvent
+        ? worldEvent
+        : null;
+    const sharedQuestAnnouncements = [
+      ...completedCrewObjectives.map((objective) => {
+        const definition = CREW_OBJECTIVE_DEFINITIONS[objective.id];
+        return `${player.name} completed ${definition.title}. The crew gains +${GAMEPLAY_CONFIG.crewObjectives.escapeBonus}% escape chance.`;
+      }),
+      ...(completedWorldEventTask
+        ? [
+            `${player.name} completed ${completedWorldEventTask.title}. The crew gains +${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}% escape chance.`,
+          ]
+        : []),
+    ];
     const completedWorldEventIds =
       eventTaskCompleted &&
       worldEvent &&
@@ -2049,6 +2074,13 @@ export class Room extends DurableObject<Env> {
     await this.touchRoom();
     this.sendInventoryState(socket, attachment, updatedInventory);
     await this.broadcastRoomState();
+    const sharedQuestAnnouncement = sharedQuestAnnouncements.join(" ");
+    if (sharedQuestAnnouncement) {
+      this.broadcastGameActionResult(
+        attachment.roomId,
+        sharedQuestAnnouncement,
+      );
+    }
     const packed = packedQuantity
       ? `Added ${packedQuantity} to your pack.`
       : "Your pack was full, so it was left here for the crew.";
@@ -2069,7 +2101,7 @@ export class Room extends DurableObject<Env> {
     this.sendGameActionResult(
       socket,
       attachment,
-      `${resultLabel} (${searchStaminaCost} stamina spent): ${rewardSummary}. ${packed}${spilled}${worldEvent?.locationId === locationId ? ` ${worldEvent.title} supplied an extra item.` : ""}${eventTaskCompleted ? ` ${worldEvent?.title} crew task complete (+${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}% escape chance).` : ""}${complication ? ` ${complication}` : ""}`,
+      `${resultLabel} (${searchStaminaCost} stamina spent): ${rewardSummary}. ${packed}${spilled}${worldEvent?.locationId === locationId ? ` ${worldEvent.title} supplied an extra item.` : ""}${complication ? ` ${complication}` : ""}${sharedQuestAnnouncement ? ` ${sharedQuestAnnouncement}` : ""}`,
     );
   }
 
@@ -2145,13 +2177,18 @@ export class Room extends DurableObject<Env> {
     await this.touchRoom();
     this.sendInventoryState(socket, attachment, nextInventory);
     await this.broadcastRoomState();
-    this.sendGameActionResult(
-      socket,
-      attachment,
-      completed
-        ? `The rescue beacon is ready! The crew gains a +${GAMEPLAY_CONFIG.crewProject.escapeBonus}% escape bonus.`
-        : `Contributed ${quantity} × ${INVENTORY_ITEMS[itemId].name} to the rescue beacon.`,
-    );
+    if (completed) {
+      this.broadcastGameActionResult(
+        attachment.roomId,
+        `${player.name} completed the rescue beacon! The crew gains +${GAMEPLAY_CONFIG.crewProject.escapeBonus}% escape chance.`,
+      );
+    } else {
+      this.sendGameActionResult(
+        socket,
+        attachment,
+        `Contributed ${quantity} × ${INVENTORY_ITEMS[itemId].name} to the rescue beacon.`,
+      );
+    }
   }
 
   private async contributeToCrewObjective(
@@ -2247,13 +2284,18 @@ export class Room extends DurableObject<Env> {
     await this.touchRoom();
     this.sendInventoryState(socket, attachment, nextInventory);
     await this.broadcastRoomState();
-    this.sendGameActionResult(
-      socket,
-      attachment,
-      updatedObjective.completed
-        ? `${CREW_OBJECTIVE_DEFINITIONS[objectiveId].title} complete. The crew gains +${GAMEPLAY_CONFIG.crewObjectives.escapeBonus}% escape chance.`
-        : `Contributed ${quantity} × ${INVENTORY_ITEMS[itemId].name} to ${CREW_OBJECTIVE_DEFINITIONS[objectiveId].title}.`,
-    );
+    if (updatedObjective.completed) {
+      this.broadcastGameActionResult(
+        attachment.roomId,
+        `${player.name} completed ${CREW_OBJECTIVE_DEFINITIONS[objectiveId].title}! The crew gains +${GAMEPLAY_CONFIG.crewObjectives.escapeBonus}% escape chance.`,
+      );
+    } else {
+      this.sendGameActionResult(
+        socket,
+        attachment,
+        `Contributed ${quantity} × ${INVENTORY_ITEMS[itemId].name} to ${CREW_OBJECTIVE_DEFINITIONS[objectiveId].title}.`,
+      );
+    }
   }
 
   private async contributeToWorldEvent(
@@ -2343,13 +2385,18 @@ export class Room extends DurableObject<Env> {
     await this.touchRoom();
     this.sendInventoryState(socket, attachment, nextInventory);
     await this.broadcastRoomState();
-    this.sendGameActionResult(
-      socket,
-      attachment,
-      completed
-        ? `${event.title} complete. The crew gains +${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}% escape chance.`
-        : `Supplied ${event.title}. Scout the site with a successful search to finish the crew task.`,
-    );
+    if (completed) {
+      this.broadcastGameActionResult(
+        attachment.roomId,
+        `${player.name} completed ${event.title}! The crew gains +${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}% escape chance.`,
+      );
+    } else {
+      this.sendGameActionResult(
+        socket,
+        attachment,
+        `Supplied ${event.title}. Scout the site with a successful search to finish the crew task.`,
+      );
+    }
   }
 
   private async fishAtLocation(
@@ -2681,7 +2728,7 @@ export class Room extends DurableObject<Env> {
     attachment: ConnectionAttachment,
     rawMessage: string,
   ): Promise<void> {
-    const player = await this.getStartedPlayer(socket, attachment);
+    const player = await this.getStartedPlayer(socket, attachment, true);
     if (!player) {
       return;
     }
@@ -3045,10 +3092,15 @@ export class Room extends DurableObject<Env> {
   private async getStartedPlayer(
     socket: WebSocket,
     attachment: ConnectionAttachment,
+    allowFinished = false,
   ): Promise<NormalizedGamePlayer | null> {
     await this.processSurvivalDeadlines(Date.now());
     const session = await this.getGameSession();
-    if (!session.started || session.phase !== "active") {
+    if (
+      !session.started ||
+      (session.phase !== "active" &&
+        !(allowFinished && session.phase === "finished"))
+    ) {
       this.sendRoomError(
         socket,
         attachment,

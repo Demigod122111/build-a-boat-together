@@ -206,6 +206,7 @@ export default function IslandGame({
   onTravel,
   actionError,
   actionMessage,
+  actionMessageVersion,
   travelTransitions,
   onLeaveRoom,
   droppedItems,
@@ -244,6 +245,7 @@ export default function IslandGame({
   onTravel: (locationId: IslandLocationId) => void;
   actionError: string;
   actionMessage: string;
+  actionMessageVersion: number;
   travelTransitions: IslandTravelTransition[];
   onLeaveRoom: () => void;
   droppedItems: LocationItemDrop[];
@@ -281,6 +283,8 @@ export default function IslandGame({
   const crewTriggerRef = useRef<HTMLButtonElement>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const howToPlayTriggerRef = useRef<HTMLButtonElement>(null);
+  const crewBoardTriggerRef = useRef<HTMLButtonElement>(null);
+  const crewBoardCloseRef = useRef<HTMLButtonElement>(null);
   const chatTriggerRef = useRef<HTMLButtonElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatMessageListRef = useRef<HTMLDivElement>(null);
@@ -339,6 +343,7 @@ export default function IslandGame({
   const activeChallengeExpiry = activeScavengeChallenge?.expiresAt ?? 0;
   const [mapTutorialOpen, setMapTutorialOpen] = useState(false);
   const [howToPlayOpen, setHowToPlayOpen] = useState(false);
+  const [crewBoardOpen, setCrewBoardOpen] = useState(false);
   const [inventoryTab, setInventoryTab] = useState<"pack" | "recipes">("pack");
   const [chatDraft, setChatDraft] = useState("");
   const [readChatMessageIds, setReadChatMessageIds] = useState<Set<string>>(
@@ -360,6 +365,7 @@ export default function IslandGame({
   const [selectedInventorySlot, setSelectedInventorySlot] = useState<number | null>(
     0,
   );
+  const [itemUseCooldown, setItemUseCooldown] = useState(false);
   const [moveSourceSlot, setMoveSourceSlot] = useState<number | null>(null);
   const [cooldownClock, setCooldownClock] = useState(0);
   const [challengeClock, setChallengeClock] = useState(0);
@@ -370,6 +376,7 @@ export default function IslandGame({
   const [worldEventClock, setWorldEventClock] = useState(0);
   const challengeResolverRef = useRef(onResolveScavengeChallenge);
   const resolvedChallengeIdRef = useRef<string | null>(null);
+  const itemUseCooldownTimeoutRef = useRef<number | null>(null);
   const resolveScavengeChallenge = useCallback((challengeId: string | null) => {
     if (
       !challengeId ||
@@ -454,6 +461,15 @@ export default function IslandGame({
     challengeResolverRef.current = onResolveScavengeChallenge;
   }, [onResolveScavengeChallenge]);
 
+  useEffect(
+    () => () => {
+      if (itemUseCooldownTimeoutRef.current !== null) {
+        window.clearTimeout(itemUseCooldownTimeoutRef.current);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!activeChallengeId) {
       resolvedChallengeIdRef.current = null;
@@ -473,19 +489,22 @@ export default function IslandGame({
     };
   }, [activeChallengeId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
       !activeChallengeId ||
-      openMenu !== null ||
       howToPlayOpen ||
-      mapTutorialOpen ||
+      crewBoardOpen ||
       confirmLeave
     ) {
       return;
     }
 
     function handleScavengeSpace(event: KeyboardEvent): void {
-      if (event.code !== "Space" || event.repeat) {
+      if (
+        (event.code !== "Space" && event.key !== " ") ||
+        event.repeat ||
+        event.isComposing
+      ) {
         return;
       }
 
@@ -497,27 +516,20 @@ export default function IslandGame({
         ) {
           return;
         }
-        const interactive = target.closest("button, a, [role='button']");
-        if (
-          interactive &&
-          !target.closest(`button.${styles.scavengeGrabButton}`)
-        ) {
-          return;
-        }
       }
 
       event.preventDefault();
       resolveScavengeChallenge(activeChallengeId);
     }
 
-    window.addEventListener("keydown", handleScavengeSpace);
-    return () => window.removeEventListener("keydown", handleScavengeSpace);
+    window.addEventListener("keydown", handleScavengeSpace, true);
+    return () =>
+      window.removeEventListener("keydown", handleScavengeSpace, true);
   }, [
     activeChallengeId,
     confirmLeave,
+    crewBoardOpen,
     howToPlayOpen,
-    mapTutorialOpen,
-    openMenu,
     resolveScavengeChallenge,
   ]);
 
@@ -659,7 +671,8 @@ export default function IslandGame({
     const effect: GameSoundEffect | null =
       actionMessage.startsWith("Found") ||
         actionMessage.startsWith("Caught") ||
-        actionMessage.startsWith("Picked up")
+        actionMessage.startsWith("Picked up") ||
+        actionMessage.startsWith("You received ")
         ? "loot"
         : actionMessage.startsWith("Crafted") ||
           actionMessage.includes("installed on the crew's boat")
@@ -804,6 +817,11 @@ export default function IslandGame({
   const closeHowToPlay = useCallback(() => {
     setHowToPlayOpen(false);
     howToPlayTriggerRef.current?.focus();
+  }, []);
+
+  const closeCrewBoard = useCallback(() => {
+    setCrewBoardOpen(false);
+    window.requestAnimationFrame(() => crewBoardTriggerRef.current?.focus());
   }, []);
 
   useEffect(() => {
@@ -1165,6 +1183,22 @@ export default function IslandGame({
     }
   }
 
+  function guardSelectedItemUse(action: () => void): void {
+    if (itemUseCooldown) {
+      return;
+    }
+
+    setItemUseCooldown(true);
+    if (itemUseCooldownTimeoutRef.current !== null) {
+      window.clearTimeout(itemUseCooldownTimeoutRef.current);
+    }
+    itemUseCooldownTimeoutRef.current = window.setTimeout(() => {
+      itemUseCooldownTimeoutRef.current = null;
+      setItemUseCooldown(false);
+    }, 600);
+    action();
+  }
+
   const selectedStack =
     selectedInventorySlot === null
       ? null
@@ -1388,9 +1422,16 @@ export default function IslandGame({
   const movingPlayerIds = new Set(
     activeTravelTransitions.map((transition) => transition.clientId),
   );
-  const visibleLocationIds = new Set(
+  const nearbyLocationIds = new Set(
     getNearbyIslandLocations(currentLocationId).map((location) => location.id),
   );
+  const visitedLocationIds = new Set(
+    game?.progress.visitedLocationIds ?? [],
+  );
+  const visibleLocationIds = new Set([
+    ...nearbyLocationIds,
+    ...visitedLocationIds,
+  ]);
   const localTravel = activeTravelTransitions.find(
     (transition) => transition.clientId === clientId,
   );
@@ -1422,6 +1463,207 @@ export default function IslandGame({
           reducedMotion={Boolean(reducedMotion)}
           seed={layoutSeed}
         />
+        <div className={styles.endingChatControl}>
+          <button
+            aria-controls="game-chat-panel"
+            aria-expanded={chatOpen}
+            aria-label={
+              unreadChatCount > 0
+                ? `Crew chat, ${unreadChatCount} unread messages`
+                : "Crew chat"
+            }
+            className={styles.chatToggle}
+            onClick={() => {
+              if (chatOpen) {
+                markVisibleChatMessagesAsRead();
+              }
+              setOpenMenu((current) =>
+                current === "chat" ? null : "chat",
+              );
+            }}
+            ref={chatTriggerRef}
+            type="button"
+          >
+            <svg
+              aria-hidden="true"
+              fill="none"
+              height="16"
+              viewBox="0 0 20 20"
+              width="16"
+            >
+              <path
+                d="M3.5 4.5h13v9h-7l-4.5 3v-3h-1.5v-9Z"
+                stroke="currentColor"
+                strokeLinejoin="round"
+                strokeWidth="1.7"
+              />
+              <path
+                d="M6.5 7.5h7m-7 3h4"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeWidth="1.5"
+              />
+            </svg>
+            {unreadChatCount > 0 && (
+              <span className={styles.chatUnreadBadge}>
+                {unreadChatCount > 9 ? "9+" : unreadChatCount}
+              </span>
+            )}
+          </button>
+          <AnimatePresence initial={false}>
+            {chatOpen && (
+              <motion.section
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                aria-label="Crew chat"
+                className={styles.chatPanel}
+                exit={{ opacity: 0, scale: 0.97, y: -8 }}
+                id="game-chat-panel"
+                initial={
+                  reducedMotion
+                    ? false
+                    : { opacity: 0, scale: 0.97, y: -8 }
+                }
+                role="region"
+                transition={{
+                  duration: reducedMotion ? 0 : 0.16,
+                  ease: "easeOut",
+                }}
+              >
+                <div className={styles.chatHeading}>
+                  <div>
+                    <p className={styles.chatKicker}>CREW CHANNEL</p>
+                    <h2>Island chat</h2>
+                  </div>
+                  <button
+                    aria-label="Close crew chat"
+                    className={styles.chatClose}
+                    onClick={() => {
+                      markVisibleChatMessagesAsRead();
+                      setOpenMenu(null);
+                      chatTriggerRef.current?.focus();
+                    }}
+                    type="button"
+                  >
+                    ×
+                  </button>
+                </div>
+                <div
+                  aria-label="Chat messages"
+                  aria-live="polite"
+                  aria-relevant="additions text"
+                  className={styles.chatMessageList}
+                  onScroll={(event) => {
+                    chatScrollTopRef.current = event.currentTarget.scrollTop;
+                    markVisibleChatMessagesAsRead();
+                  }}
+                  ref={chatMessageListRef}
+                  role="log"
+                >
+                  {chatMessages.length === 0 ? (
+                    <p className={styles.chatEmpty}>
+                      No messages yet. Send the first signal to your crew.
+                    </p>
+                  ) : (
+                    chatMessages.map((message) => {
+                      const sentAt = new Date(message.sentAt);
+                      return (
+                        <article
+                          className={styles.chatMessage}
+                          data-chat-message-id={message.id}
+                          data-own={message.clientId === clientId}
+                          key={message.id}
+                        >
+                          <div className={styles.chatMessageMeta}>
+                            <span>{message.playerName}</span>
+                            <time dateTime={sentAt.toISOString()}>
+                              {sentAt.toLocaleTimeString([], {
+                                hour: "numeric",
+                                minute: "2-digit",
+                              })}
+                            </time>
+                          </div>
+                          <p>{message.message}</p>
+                        </article>
+                      );
+                    })
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+                <form
+                  className={styles.chatForm}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const message = chatDraft.trim();
+                    if (message.length === 0) {
+                      return;
+                    }
+                    onSendChatMessage(message);
+                    setChatDraft("");
+                  }}
+                >
+                  <label className={styles.chatInputLabel} htmlFor="crew-chat-input">
+                    Message your crew
+                  </label>
+                  <div className={styles.chatComposer}>
+                    <textarea
+                      id="crew-chat-input"
+                      maxLength={MAX_CHAT_MESSAGE_LENGTH}
+                      onChange={(event) =>
+                        setChatDraft(event.currentTarget.value)
+                      }
+                      onKeyDown={(event) => {
+                        if (
+                          event.key === "Enter" &&
+                          !event.shiftKey &&
+                          !event.nativeEvent.isComposing
+                        ) {
+                          event.preventDefault();
+                          event.currentTarget.form?.requestSubmit();
+                        }
+                      }}
+                      placeholder="Share a plan..."
+                      rows={2}
+                      value={chatDraft}
+                    />
+                    <button
+                      aria-label="Send message"
+                      className={styles.chatSend}
+                      disabled={chatDraft.trim().length === 0}
+                      type="submit"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        fill="none"
+                        height="17"
+                        viewBox="0 0 18 18"
+                        width="17"
+                      >
+                        <path
+                          d="m3 8.8 11.6-5.1-3.1 11.4-2.2-4.1L3 8.8Z"
+                          stroke="currentColor"
+                          strokeLinejoin="round"
+                          strokeWidth="1.5"
+                        />
+                        <path
+                          d="m9.3 11 5.3-7.3"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeWidth="1.5"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                  <div className={styles.chatComposerFooter}>
+                    <span>Enter sends · Shift+Enter for a new line</span>
+                    <span>
+                      {chatDraft.length}/{MAX_CHAT_MESSAGE_LENGTH}
+                    </span>
+                  </div>
+                </form>
+              </motion.section>
+            )}
+          </AnimatePresence>
+        </div>
         <section aria-labelledby="ending-title" className={styles.endingCard}>
           <span className={styles.endingKicker}>THE CREW&apos;S STORY · {roomCode}</span>
           <h1 id="ending-title">{outcomeTitle}</h1>
@@ -1561,19 +1803,22 @@ export default function IslandGame({
               !movingPlayerIds.has(player.clientId),
           );
           const isCurrentLocation = currentLocationId === location.id;
+          const isNearbyLocation = nearbyLocationIds.has(location.id);
           const needsTravelStamina =
             !isCurrentLocation &&
+            isNearbyLocation &&
             survival.stamina < SURVIVAL_CONFIG.travelStaminaCost;
           const crewNames = locationPlayers
             .map((player) => `${player.name}${player.connected ? "" : " (offline)"}`)
             .join(", ");
           return (
             <button
-              aria-label={`${location.name}${isCurrentLocation ? ", your current location" : ""}. ${locationPlayers.length} crew members here${crewNames ? `: ${crewNames}` : ""}.${needsTravelStamina ? ` Not enough stamina to travel; have ${survival.stamina}, need ${SURVIVAL_CONFIG.travelStaminaCost}.` : " Click to travel."}`}
+              aria-label={`${location.name}${isCurrentLocation ? ", your current location" : ""}. ${locationPlayers.length} crew members here${crewNames ? `: ${crewNames}` : ""}.${!isCurrentLocation && !isNearbyLocation ? " Not nearby; travel through connected locations first." : needsTravelStamina ? ` Not enough stamina to travel; have ${survival.stamina}, need ${SURVIVAL_CONFIG.travelStaminaCost}.` : isCurrentLocation ? "" : " Click to travel."}`}
               aria-pressed={isCurrentLocation}
               className={`${styles.mapLocation} ${isCurrentLocation ? styles.mapLocationCurrent : ""} ${needsTravelStamina ? styles.mapLocationLowStamina : ""}`}
               disabled={
                 isCurrentLocation ||
+                !isNearbyLocation ||
                 movingPlayerIds.has(clientId) ||
                 playerIsDowned ||
                 survival.stamina < SURVIVAL_CONFIG.travelStaminaCost
@@ -1584,7 +1829,7 @@ export default function IslandGame({
                 left: `${viewportSize.width / 2 + (location.x * ISLAND_WORLD_SCALE - cameraView.x) * cameraView.zoom}px`,
                 top: `${viewportSize.height / 2 + (location.y * ISLAND_WORLD_SCALE - cameraView.y) * cameraView.zoom}px`,
               }}
-              title={`${location.name}: ${location.description} · ${needsTravelStamina ? `Need ${SURVIVAL_CONFIG.travelStaminaCost} stamina; you have ${survival.stamina}` : `${SURVIVAL_CONFIG.travelStaminaCost} stamina to travel`}`}
+              title={`${location.name}: ${location.description} · ${!isCurrentLocation && !isNearbyLocation ? "Travel through connected locations to reach it" : needsTravelStamina ? `Need ${SURVIVAL_CONFIG.travelStaminaCost} stamina; you have ${survival.stamina}` : isCurrentLocation ? "Your current location" : `${SURVIVAL_CONFIG.travelStaminaCost} stamina to travel`}`}
               type="button"
             >
               <span className={styles.mapLocationCrew} aria-hidden="true">
@@ -2942,11 +3187,12 @@ export default function IslandGame({
                         {selectedFoodEffects && (
                           <button
                             className={styles.foodAction}
-                            disabled={!canEatSelectedFood}
+                            disabled={!canEatSelectedFood || itemUseCooldown}
                             onClick={() => {
                               if (selectedInventorySlot !== null) {
-                                onConsumeFood(selectedInventorySlot);
-                                setSelectedInventorySlot(null);
+                                guardSelectedItemUse(() =>
+                                  onConsumeFood(selectedInventorySlot),
+                                );
                               }
                             }}
                             type="button"
@@ -2962,9 +3208,11 @@ export default function IslandGame({
                           selectedProjectRemaining > 0 && (
                             <button
                               className={styles.foodAction}
-                              disabled={playerIsDowned}
+                              disabled={playerIsDowned || itemUseCooldown}
                               onClick={() =>
-                                onContributeProject(selectedStack.itemId)
+                                guardSelectedItemUse(() =>
+                                  onContributeProject(selectedStack.itemId),
+                                )
                               }
                               type="button"
                             >
@@ -2980,12 +3228,14 @@ export default function IslandGame({
                           ({ objective, remaining }) => (
                             <button
                               className={styles.foodAction}
-                              disabled={playerIsDowned}
+                              disabled={playerIsDowned || itemUseCooldown}
                               key={objective.id}
                               onClick={() =>
-                                onContributeObjective(
-                                  objective.id,
-                                  selectedStack.itemId,
+                                guardSelectedItemUse(() =>
+                                  onContributeObjective(
+                                    objective.id,
+                                    selectedStack.itemId,
+                                  ),
                                 )
                               }
                               type="button"
@@ -3000,9 +3250,15 @@ export default function IslandGame({
                         {selectedEventSupply && (
                           <button
                             className={styles.foodAction}
-                            disabled={playerIsDowned || !selectedEventAtLocation}
+                            disabled={
+                              playerIsDowned ||
+                              !selectedEventAtLocation ||
+                              itemUseCooldown
+                            }
                             onClick={() =>
-                              onContributeWorldEvent(selectedStack.itemId)
+                              guardSelectedItemUse(() =>
+                                onContributeWorldEvent(selectedStack.itemId),
+                              )
                             }
                             type="button"
                           >
@@ -3280,117 +3536,18 @@ export default function IslandGame({
                 {launchReadiness &&
                   ` Supplies and crew tasks +${launchReadiness.supplyBonus}% · rough-sea penalty −${launchReadiness.complicationPenalty}%.`}
               </p>
-              {crewProject && (
-                <section
-                  aria-label="Shared rescue beacon project"
-                  className={styles.crewProject}
+              {(crewProject || crewObjectives) && (
+                <button
+                  aria-expanded={crewBoardOpen}
+                  aria-haspopup="dialog"
+                  className={styles.crewBoardOpenButton}
+                  onClick={() => setCrewBoardOpen(true)}
+                  ref={crewBoardTriggerRef}
+                  type="button"
                 >
-                  <div className={styles.crewProjectHeading}>
-                    <div>
-                      <span className={styles.inventoryEyebrow}>
-                        OPTIONAL CREW PROJECT
-                      </span>
-                      <h3>Rescue beacon</h3>
-                    </div>
-                    <span>
-                      {crewProject.contributors.length}/{players.length}
-                    </span>
-                  </div>
-                  <p>
-                    {crewProject.completed
-                      ? `Ready to signal a ship. +${GAMEPLAY_CONFIG.crewProject.escapeBonus}% escape chance.`
-                      : "Share materials from your pack for a better chance of being spotted."}
-                  </p>
-                  <div className={styles.crewProjectMaterials}>
-                    {Object.entries(projectRequirements).map(
-                      ([itemId, quantity]) => {
-                        const projectItemId = itemId as InventoryItemId;
-                        const contributed =
-                          crewProject.contributions[projectItemId] ?? 0;
-                        return (
-                          <span key={itemId}>
-                            {INVENTORY_ITEMS[projectItemId].name}
-                            <strong>
-                              {contributed}/{quantity}
-                            </strong>
-                          </span>
-                        );
-                      },
-                    )}
-                  </div>
-                  {!crewProject.completed && (
-                    <small>Select a needed item in your pack to contribute it.</small>
-                  )}
-                </section>
-              )}
-              {crewObjectives && (
-                <section
-                  aria-label="Shared crew objectives"
-                  className={styles.crewObjectiveBoard}
-                >
-                  <div className={styles.crewProjectHeading}>
-                    <div>
-                      <span className={styles.inventoryEyebrow}>
-                        OPTIONAL CREW OBJECTIVES
-                      </span>
-                      <h3>Choose a route</h3>
-                    </div>
-                    <span>
-                      +{GAMEPLAY_CONFIG.crewObjectives.escapeBonus}% each
-                    </span>
-                  </div>
-                  <p>
-                    Split up to scout the landmark and gather its listed
-                    materials. Anyone can contribute to either objective.
-                  </p>
-                  <div className={styles.crewObjectiveList}>
-                    {crewObjectives.objectives.map((objective) => {
-                      const definition =
-                        CREW_OBJECTIVE_DEFINITIONS[objective.id];
-                      return (
-                        <article
-                          className={styles.crewObjectiveCard}
-                          data-complete={objective.completed}
-                          key={objective.id}
-                        >
-                          <div className={styles.crewObjectiveHeading}>
-                            <strong>{definition.title}</strong>
-                            <span>
-                              {objective.completed
-                                ? "COMPLETE"
-                                : objective.scoutedBy.length > 0
-                                  ? "SCOUTED"
-                                  : "SCOUT NEEDED"}
-                            </span>
-                          </div>
-                          <p>{definition.description}</p>
-                          <span className={styles.crewObjectiveLocation}>
-                            Scout: {getIslandLocation(definition.locationId).name}
-                          </span>
-                          <div className={styles.crewObjectiveMaterials}>
-                            {Object.entries(definition.requirements).map(
-                              ([itemId, quantity]) => {
-                                const materialId = itemId as InventoryItemId;
-                                return (
-                                  <span key={itemId}>
-                                    {INVENTORY_ITEMS[materialId].name}
-                                    <strong>
-                                      {objective.contributions[materialId] ?? 0}
-                                      /{quantity}
-                                    </strong>
-                                  </span>
-                                );
-                              },
-                            )}
-                          </div>
-                          <small>
-                            {objective.contributors.length} crew contributing
-                          </small>
-                        </article>
-                      );
-                    })}
-                  </div>
-                </section>
+                  Crew projects &amp; objectives
+                  <span aria-hidden="true">→</span>
+                </button>
               )}
               <div className={styles.boatCategories}>
                 {BOAT_COMPONENT_CATEGORIES.map((category) => {
@@ -3532,6 +3689,161 @@ export default function IslandGame({
         </AnimatePresence>
       </div>
 
+      {crewBoardOpen && (
+        <motion.div
+          animate={{ opacity: 1 }}
+          aria-labelledby="crew-board-title"
+          aria-modal="true"
+          className={styles.crewBoardBackdrop}
+          initial={reducedMotion ? false : { opacity: 0 }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              closeCrewBoard();
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              closeCrewBoard();
+            } else if (event.key === "Tab") {
+              event.preventDefault();
+              crewBoardCloseRef.current?.focus();
+            }
+          }}
+          role="dialog"
+          transition={{ duration: reducedMotion ? 0 : 0.18 }}
+        >
+          <section className={styles.crewBoardModal}>
+            <header className={styles.crewBoardModalHeading}>
+              <div>
+                <span className={styles.inventoryEyebrow}>CREW PROGRESS</span>
+                <h2 id="crew-board-title">Shared projects &amp; objectives</h2>
+              </div>
+              <button
+                aria-label="Close crew projects and objectives"
+                className={styles.howToPlayClose}
+                onClick={closeCrewBoard}
+                ref={crewBoardCloseRef}
+                type="button"
+              >
+                ×
+              </button>
+            </header>
+            <div className={styles.crewBoardContent}>
+              {crewProject && (
+                <section
+                  aria-label="Shared rescue beacon project"
+                  className={styles.crewProject}
+                >
+                  <div className={styles.crewProjectHeading}>
+                    <div>
+                      <span className={styles.inventoryEyebrow}>
+                        OPTIONAL CREW PROJECT
+                      </span>
+                      <h3>Rescue beacon</h3>
+                    </div>
+                    <span>SHARED</span>
+                  </div>
+                  <p>
+                    {crewProject.completed
+                      ? `Ready to signal a ship. +${GAMEPLAY_CONFIG.crewProject.escapeBonus}% escape chance.`
+                      : "One beacon for the whole crew. Everyone's contributions count toward the same materials."}
+                  </p>
+                  <div className={styles.crewProjectMaterials}>
+                    {Object.entries(projectRequirements).map(
+                      ([itemId, quantity]) => {
+                        const projectItemId = itemId as InventoryItemId;
+                        const contributed =
+                          crewProject.contributions[projectItemId] ?? 0;
+                        return (
+                          <span key={itemId}>
+                            {INVENTORY_ITEMS[projectItemId].name}
+                            <strong>
+                              {contributed}/{quantity}
+                            </strong>
+                          </span>
+                        );
+                      },
+                    )}
+                  </div>
+                  {!crewProject.completed && (
+                    <small>Select a needed item in your pack to contribute it.</small>
+                  )}
+                </section>
+              )}
+              {crewObjectives && (
+                <section
+                  aria-label="Shared crew objectives"
+                  className={styles.crewObjectiveBoard}
+                >
+                  <div className={styles.crewProjectHeading}>
+                    <div>
+                      <span className={styles.inventoryEyebrow}>
+                        OPTIONAL CREW OBJECTIVES
+                      </span>
+                      <h3>Choose a route</h3>
+                    </div>
+                    <span>
+                      +{GAMEPLAY_CONFIG.crewObjectives.escapeBonus}% each
+                    </span>
+                  </div>
+                  <p>
+                    Split up to scout the landmark and gather its listed
+                    materials. Anyone can contribute to either objective.
+                  </p>
+                  <div className={styles.crewObjectiveList}>
+                    {crewObjectives.objectives.map((objective) => {
+                      const definition =
+                        CREW_OBJECTIVE_DEFINITIONS[objective.id];
+                      return (
+                        <article
+                          className={styles.crewObjectiveCard}
+                          data-complete={objective.completed}
+                          key={objective.id}
+                        >
+                          <div className={styles.crewObjectiveHeading}>
+                            <strong>{definition.title}</strong>
+                            <span>
+                              {objective.completed
+                                ? "COMPLETE"
+                                : objective.scoutedBy.length > 0
+                                  ? "SCOUTED"
+                                  : "SCOUT NEEDED"}
+                            </span>
+                          </div>
+                          <p>{definition.description}</p>
+                          <span className={styles.crewObjectiveLocation}>
+                            Scout: {getIslandLocation(definition.locationId).name}
+                          </span>
+                          <div className={styles.crewObjectiveMaterials}>
+                            {Object.entries(definition.requirements).map(
+                              ([itemId, quantity]) => {
+                                const materialId = itemId as InventoryItemId;
+                                return (
+                                  <span key={itemId}>
+                                    {INVENTORY_ITEMS[materialId].name}
+                                    <strong>
+                                      {objective.contributions[materialId] ?? 0}
+                                      /{quantity}
+                                    </strong>
+                                  </span>
+                                );
+                              },
+                            )}
+                          </div>
+                          <small>
+                            {objective.contributors.length} crew contributing
+                          </small>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </div>
+          </section>
+        </motion.div>
+      )}
+
       {settings.showMapZoomControls && (
         <nav className={styles.mapControls} aria-label="Island map controls">
           <button
@@ -3617,12 +3929,12 @@ export default function IslandGame({
         <div
           aria-atomic="true"
           aria-live={actionError ? "assertive" : "polite"}
-          className={`${styles.gameToast} ${actionError ? styles.gameToastError : ""}`}
-          key={`${actionError ? "error" : "success"}:${actionError || actionMessage}`}
+          className={`${styles.gameToast} ${actionError ? styles.gameToastError : ""} ${actionMessage.startsWith("You received ") ? styles.gameToastGift : ""}`}
+          key={`${actionMessageVersion}:${actionError ? "error" : "success"}:${actionError || actionMessage}`}
           role={actionError ? "alert" : "status"}
         >
           <span aria-hidden="true" className={styles.gameToastMark}>
-            {actionError ? "!" : "✦"}
+            {actionError ? "!" : actionMessage.startsWith("You received ") ? "+" : "✦"}
           </span>
           <p>{actionError || actionMessage}</p>
         </div>

@@ -639,6 +639,20 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
         onContributeWorldEvent={(itemId) =>
           sendGameAction({ type: "world_event_contribute", itemId })
         }
+        onContributeMermaid={(itemId, quantity) =>
+          sendGameAction({ type: "mermaid_contribute", itemId, quantity })
+        }
+        onDevSpawnMermaid={() =>
+          sendGameAction({ type: "dev_spawn_mermaid" })
+        }
+        onDevGiveItem={(targetClientId, itemId, quantity) =>
+          sendGameAction({
+            type: "dev_give_item",
+            targetClientId,
+            itemId,
+            quantity,
+          })
+        }
         onPickUpLocationItem={(dropId) =>
           sendGameAction({ type: "location_pickup", dropId })
         }

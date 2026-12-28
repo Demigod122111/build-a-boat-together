@@ -130,6 +130,7 @@ export interface LaunchReadiness {
   baseEscapeChance: number;
   supplyBonus: number;
   complicationPenalty: number;
+  mermaidBonus?: number;
   escapeChance: number;
   readyVotes: number;
   requiredVotes: number;
@@ -145,6 +146,7 @@ export interface LaunchResult {
   seaworthiness: number;
   supplyBonus: number;
   complicationPenalty: number;
+  mermaidBonus?: number;
   crew: string[];
   installedComponents: string[];
   progress: GameProgress;
@@ -188,6 +190,13 @@ export interface WorldEventProgress {
   completed: boolean;
 }
 
+export interface MermaidEncounter {
+  locationId: IslandLocationId;
+  requirements: Partial<Record<InventoryItemId, number>>;
+  contributions: Partial<Record<InventoryItemId, number>>;
+  escapeBonus: number;
+}
+
 export interface CrewProjectState {
   contributions: Partial<Record<InventoryItemId, number>>;
   contributors: string[];
@@ -215,6 +224,7 @@ export interface RoomGameState {
   activeChallenges?: ScavengeChallenge[];
   worldEvent?: WorldEvent | null;
   worldEventProgress?: WorldEventProgress | null;
+  mermaidEncounter?: MermaidEncounter;
   crewProject?: CrewProjectState;
   crewObjectives?: CrewObjectivesState;
   launchResult?: LaunchResult;
@@ -272,6 +282,18 @@ export type RoomCommand =
       itemId: InventoryItemId;
     }
   | { type: "world_event_contribute"; itemId: InventoryItemId }
+  | {
+      type: "mermaid_contribute";
+      itemId: InventoryItemId;
+      quantity: number;
+    }
+  | { type: "dev_spawn_mermaid" }
+  | {
+      type: "dev_give_item";
+      targetClientId: string;
+      itemId: InventoryItemId;
+      quantity: number;
+    }
   | { type: "location_pickup"; dropId: string }
   | { type: "inventory_craft"; recipeId: InventoryRecipeId }
   | { type: "boat_install"; recipeId: BoatComponentRecipeId }
@@ -570,6 +592,8 @@ export function isRoomGameState(value: unknown): value is RoomGameState {
     (!("worldEventProgress" in value) ||
       value.worldEventProgress === null ||
       isWorldEventProgress(value.worldEventProgress)) &&
+    (!("mermaidEncounter" in value) ||
+      isMermaidEncounter(value.mermaidEncounter)) &&
     (!("crewProject" in value) || isCrewProjectState(value.crewProject)) &&
     (!("crewObjectives" in value) ||
       isCrewObjectivesState(value.crewObjectives)) &&
@@ -655,6 +679,55 @@ export function isWorldEventProgress(
     typeof value.completed === "boolean" &&
     value.completed ===
       (value.scoutedBy.length > 0 && value.suppliedBy.length > 0)
+  );
+}
+
+export function isMermaidEncounter(value: unknown): value is MermaidEncounter {
+  if (
+    !isRecord(value) ||
+    !isIslandLocationId(value.locationId) ||
+    !isMermaidMaterialCounts(value.requirements) ||
+    Object.keys(value.requirements).length === 0 ||
+    !isMermaidMaterialCounts(value.contributions) ||
+    !isIntegerField(
+      value,
+      "escapeBonus",
+      GAMEPLAY_CONFIG.mermaid.minEscapeBonus,
+      GAMEPLAY_CONFIG.mermaid.maxEscapeBonus,
+    )
+  ) {
+    return false;
+  }
+
+  const requirements = value.requirements;
+  const contributions = value.contributions;
+  const hasNoExcessContributions = Object.entries(contributions).every(
+    ([itemId, quantity]) =>
+      isInventoryItemId(itemId) &&
+      quantity <= (requirements[itemId] ?? 0),
+  );
+  const requirementsComplete = Object.entries(requirements).every(
+    ([itemId, quantity]) =>
+      isInventoryItemId(itemId) &&
+      contributions[itemId] === quantity,
+  );
+
+  return hasNoExcessContributions && !requirementsComplete;
+}
+
+function isMermaidMaterialCounts(
+  value: unknown,
+): value is Partial<Record<InventoryItemId, number>> {
+  return (
+    isRecord(value) &&
+    Object.keys(value).length <= 8 &&
+    Object.entries(value).every(
+      ([itemId, quantity]) =>
+        isInventoryItemId(itemId) &&
+        isUnsignedInteger(quantity) &&
+        quantity > 0 &&
+        quantity <= 99,
+    )
   );
 }
 
@@ -788,6 +861,8 @@ export function isLaunchReadiness(value: unknown): value is LaunchReadiness {
     isIntegerField(value, "baseEscapeChance", 0, 100) &&
     isIntegerField(value, "supplyBonus", 0, 20) &&
     isIntegerField(value, "complicationPenalty", 0, 20) &&
+    (!("mermaidBonus" in value) ||
+      isIntegerField(value, "mermaidBonus", 0, GAMEPLAY_CONFIG.mermaid.maxEscapeBonus)) &&
     isIntegerField(value, "escapeChance", 0, 100) &&
     isIntegerField(value, "readyVotes", 0, MAX_PLAYERS_PER_ROOM) &&
     isIntegerField(value, "requiredVotes", 0, MAX_PLAYERS_PER_ROOM) &&
@@ -812,6 +887,8 @@ export function isLaunchResult(value: unknown): value is LaunchResult {
     isIntegerField(value, "seaworthiness", 0, 100) &&
     isIntegerField(value, "supplyBonus", 0, 20) &&
     isIntegerField(value, "complicationPenalty", 0, 20) &&
+    (!("mermaidBonus" in value) ||
+      isIntegerField(value, "mermaidBonus", 0, GAMEPLAY_CONFIG.mermaid.maxEscapeBonus)) &&
     "crew" in value &&
     Array.isArray(value.crew) &&
     value.crew.length <= MAX_PLAYERS_PER_ROOM &&

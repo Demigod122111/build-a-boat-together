@@ -54,6 +54,7 @@ import {
   INVENTORY_RECIPES,
   MAX_DEATH_LOCATION_DROPS,
   MAX_LOCATION_DROPS,
+  INVENTORY_STACK_LIMIT,
   INVENTORY_SLOT_COUNT,
   addInventoryItems,
   countInventoryItem,
@@ -87,6 +88,7 @@ import {
   areIslandLocationsAdjacent,
   DEFAULT_ISLAND_LOCATION_ID,
   getIslandLocation,
+  ISLAND_LOCATIONS,
   isIslandLocationId,
   type IslandLocationId,
 } from "../lib/island-locations";
@@ -95,6 +97,7 @@ interface Env {
   ROOMS: DurableObjectNamespace<Room>;
   ROOM_CREATE_LIMITER: RateLimit;
   ROOM_JOIN_LIMITER: RateLimit;
+  DEV_TOOLS_ENABLED?: string;
 }
 
 interface ClientMessage {
@@ -141,7 +144,51 @@ interface StoredGameSession {
   crewObjectives?: CrewObjectivesState;
   worldEventProgress?: WorldEventProgress | null;
   completedWorldEventIds?: string[];
+  mermaidSecret?:
+    | StoredMermaidSecret
+    | StoredMermaidSecretBeforeDiscoveryOdds
+    | LegacyStoredMermaidSecret;
 }
+
+interface StoredMermaidSecret {
+  locationId: IslandLocationId;
+  recipeId: MermaidBargainRecipeId;
+  contributions: Partial<Record<InventoryItemId, number>>;
+  discovered: boolean;
+  dealMade: boolean;
+  perfectSearchChancePercent: number;
+  almostPerfectSearchChancePercent: number;
+}
+
+interface StoredMermaidSecretBeforeDiscoveryOdds {
+  locationId: IslandLocationId;
+  recipeId: MermaidBargainRecipeId;
+  contributions: Partial<Record<InventoryItemId, number>>;
+  discovered: boolean;
+  dealMade: boolean;
+}
+
+interface LegacyStoredMermaidSecret {
+  locationId: IslandLocationId;
+  offerItemId: InventoryItemId;
+  discovered: boolean;
+  dealMade: boolean;
+}
+
+const MERMAID_BARGAIN_RECIPES = [
+  { id: "coconut", requirements: { coconut: 1 } },
+  { id: "shoreline-knot", requirements: { driftwood: 2, shell: 1 } },
+  { id: "woven-talisman", requirements: { rope: 2, shell_charm: 1 } },
+  { id: "sailmaker-offering", requirements: { plank: 3, rope: 2, tar: 1 } },
+  { id: "tideward", requirements: { shell: 2, sailcloth: 2, resin: 2 } },
+  { id: "storm-gift", requirements: { tideglass: 2, shell: 2, rope: 3 } },
+] as const satisfies readonly {
+  id: string;
+  requirements: Partial<Record<InventoryItemId, number>>;
+}[];
+
+type MermaidBargainRecipeId =
+  (typeof MERMAID_BARGAIN_RECIPES)[number]["id"];
 
 interface NormalizedGameSession extends Omit<
   StoredGameSession,
@@ -151,6 +198,7 @@ interface NormalizedGameSession extends Omit<
   | "crewObjectives"
   | "worldEventProgress"
   | "completedWorldEventIds"
+  | "mermaidSecret"
   | "startedAt"
 > {
   players: NormalizedGamePlayer[];
@@ -166,6 +214,7 @@ interface NormalizedGameSession extends Omit<
   crewObjectives: CrewObjectivesState;
   worldEventProgress: WorldEventProgress | null;
   completedWorldEventIds: string[];
+  mermaidSecret: StoredMermaidSecret;
 }
 
 interface StoredGamePlayer extends PlayerProfile {
@@ -700,6 +749,47 @@ export class Room extends DurableObject<Env> {
       return;
     }
 
+    if (hasMessageType(payload.data, "mermaid_contribute")) {
+      await this.touchRoom();
+      if (!isMermaidContributionCommand(payload.data)) {
+        this.sendRoomError(
+          socket,
+          attachment,
+          "Choose a requested mermaid offering and a valid quantity.",
+        );
+        return;
+      }
+      await this.contributeToMermaidBargain(
+        socket,
+        attachment,
+        payload.data.itemId,
+        payload.data.quantity,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "dev_spawn_mermaid")) {
+      if (this.env.DEV_TOOLS_ENABLED !== "true") {
+        this.sendRoomError(socket, attachment, "Developer tools are disabled on this server.");
+        return;
+      }
+      await this.revealMermaidForTesting(socket, attachment);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "dev_give_item")) {
+      if (this.env.DEV_TOOLS_ENABLED !== "true") {
+        this.sendRoomError(socket, attachment, "Developer tools are disabled on this server.");
+        return;
+      }
+      if (!isDevGiveItemCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a player, item, and valid amount.");
+        return;
+      }
+      await this.giveItemForTesting(socket, attachment, payload.data);
+      return;
+    }
+
     if (hasMessageType(payload.data, "inventory_craft")) {
       await this.touchRoom();
       if (!isInventoryCraftCommand(payload.data)) {
@@ -966,6 +1056,7 @@ export class Room extends DurableObject<Env> {
       return;
     }
 
+    const previousMermaidSecret = (await this.getGameSession()).mermaidSecret;
     const seed = generateSessionSeed();
     const players = state.players.flatMap((player) => {
       const peer = this.getSocketForClient(player.clientId);
@@ -1006,6 +1097,7 @@ export class Room extends DurableObject<Env> {
       crewObjectives: createInitialCrewObjectives(seed),
       worldEventProgress: null,
       completedWorldEventIds: [],
+      mermaidSecret: createMermaidSecret(previousMermaidSecret),
       players,
     } satisfies StoredGameSession;
     const startingInventories = new Map<string, PlayerInventory>();
@@ -1113,12 +1205,15 @@ export class Room extends DurableObject<Env> {
         : roll < readiness.escapeChance * 0.6
           ? "safe_escape"
           : "costly_escape";
-    const summary =
+    const outcomeSummary =
       outcome === "safe_escape"
         ? "Your boat clears the reef and carries the whole crew into calm open water."
         : outcome === "costly_escape"
           ? "The boat makes it offshore, battered but afloat. Your crew escapes together."
           : "The boat cannot hold its course through the swell. The crew washes back ashore together.";
+    const summary = readiness.mermaidBonus
+      ? `${outcomeSummary} The mermaid's protection added ${readiness.mermaidBonus} percentage points to the escape chance.`
+      : outcomeSummary;
     const result: LaunchResult = {
       outcome,
       seed: session.seed,
@@ -1127,6 +1222,9 @@ export class Room extends DurableObject<Env> {
       seaworthiness: calculateBoatAssessment(boat).seaworthiness,
       supplyBonus: readiness.supplyBonus,
       complicationPenalty: readiness.complicationPenalty,
+      ...(readiness.mermaidBonus
+        ? { mermaidBonus: readiness.mermaidBonus }
+        : {}),
       crew: session.players.map((player) => player.name),
       installedComponents: BOAT_COMPONENT_CATEGORIES.flatMap((category) => {
         const component = boat.components[category];
@@ -1202,6 +1300,7 @@ export class Room extends DurableObject<Env> {
       crewObjectives: createInitialCrewObjectives(seed),
       worldEventProgress: null,
       completedWorldEventIds: [],
+      mermaidSecret: createMermaidSecret(session.mermaidSecret),
       players: session.players.map((player) => ({
         ...player,
         locationId: DEFAULT_ISLAND_LOCATION_ID,
@@ -1939,6 +2038,14 @@ export class Room extends DurableObject<Env> {
       : session.players;
     const random = createSessionRandom(session.rngState);
     const found = rollSearchLoot(locationId, random.next);
+    const mermaidSearchDiscoveryChancePercent =
+      locationId !== session.mermaidSecret.locationId
+        ? 0
+        : perfect
+          ? session.mermaidSecret.perfectSearchChancePercent
+          : bonus
+            ? session.mermaidSecret.almostPerfectSearchChancePercent
+            : 0;
     const extraQuantity = perfect
       ? GAMEPLAY_CONFIG.scavenging.challengePerfectQuantity
       : bonus
@@ -2006,6 +2113,13 @@ export class Room extends DurableObject<Env> {
       worldEvent
         ? worldEvent
         : null;
+    const mermaidDiscovered =
+      !session.mermaidSecret.discovered &&
+      mermaidSearchDiscoveryChancePercent > 0 &&
+      random.next() * 100 < mermaidSearchDiscoveryChancePercent;
+    const mermaidSecret = mermaidDiscovered
+      ? { ...session.mermaidSecret, discovered: true }
+      : session.mermaidSecret;
     const sharedQuestAnnouncements = [
       ...completedCrewObjectives.map((objective) => {
         const definition = CREW_OBJECTIVE_DEFINITIONS[objective.id];
@@ -2014,6 +2128,11 @@ export class Room extends DurableObject<Env> {
       ...(completedWorldEventTask
         ? [
             `${player.name} completed ${completedWorldEventTask.title}. The crew gains +${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}% escape chance.`,
+          ]
+        : []),
+      ...(mermaidDiscovered
+        ? [
+            `A mermaid has been found at ${getIslandLocation(locationId).name}! She asks the entire crew to bring her the offerings she seeks.`,
           ]
         : []),
     ];
@@ -2086,6 +2205,7 @@ export class Room extends DurableObject<Env> {
         crewObjectives,
         worldEventProgress,
         completedWorldEventIds,
+        mermaidSecret,
         progress: recordGameAction(session.progress, locationId, {
           searches: 1,
           itemsFound: totalQuantity,
@@ -2419,6 +2539,270 @@ export class Room extends DurableObject<Env> {
         `Supplied ${event.title}. Scout the site with a successful search to finish the crew task.`,
       );
     }
+  }
+
+  private async contributeToMermaidBargain(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    itemId: InventoryItemId,
+    quantity: number,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const secret = session.mermaidSecret;
+    if (!secret.discovered || secret.dealMade) {
+      this.sendRoomError(socket, attachment, "The mermaid's bargain is unavailable.");
+      return;
+    }
+    const recipe = getMermaidBargainRecipe(secret.recipeId);
+    const requiredQuantity = recipe.requirements[itemId] ?? 0;
+    const contributedQuantity = secret.contributions[itemId] ?? 0;
+    const remainingQuantity = requiredQuantity - contributedQuantity;
+    if (requiredQuantity === 0 || quantity > remainingQuantity) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "That item or quantity is not part of the mermaid's remaining request.",
+      );
+      return;
+    }
+    if ((player.locationId ?? DEFAULT_ISLAND_LOCATION_ID) !== secret.locationId) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `Return to ${getIslandLocation(secret.locationId).name} to contribute the offerings.`,
+      );
+      return;
+    }
+
+    const inventoryKey = this.getInventoryStorageKey(player.clientId);
+    const contribution = await this.ctx.storage.transaction(
+      async (transaction) => {
+        const storedSession = await transaction.get<unknown>("gameSession");
+        const storedInventory = await transaction.get<unknown>(inventoryKey);
+        if (!isStoredGameSession(storedSession)) {
+          throw new Error("Stored game session state is invalid.");
+        }
+        if (!isPlayerInventory(storedInventory)) {
+          throw new Error("Stored player inventory is invalid.");
+        }
+
+        const currentSecret = storedSession.mermaidSecret;
+        if (!isStoredMermaidSecret(currentSecret)) {
+          throw new Error("Stored mermaid bargain state is invalid.");
+        }
+        if (
+          !storedSession.started ||
+          (storedSession.phase !== undefined &&
+            storedSession.phase !== "active") ||
+          !currentSecret.discovered ||
+          currentSecret.dealMade ||
+          currentSecret.locationId !== secret.locationId ||
+          currentSecret.recipeId !== secret.recipeId
+        ) {
+          return null;
+        }
+
+        const storedPlayer = storedSession.players.find(
+          (entry) => entry.clientId === player.clientId,
+        );
+        if (
+          !storedPlayer ||
+          (storedPlayer.locationId ?? DEFAULT_ISLAND_LOCATION_ID) !==
+            secret.locationId ||
+          (storedPlayer.health ?? SURVIVAL_CONFIG.maxHealth) <= 0
+        ) {
+          return null;
+        }
+
+        const currentRecipe = getMermaidBargainRecipe(currentSecret.recipeId);
+        const currentRequired = currentRecipe.requirements[itemId] ?? 0;
+        const currentContributed = currentSecret.contributions[itemId] ?? 0;
+        if (
+          currentRequired === 0 ||
+          quantity > currentRequired - currentContributed
+        ) {
+          return null;
+        }
+
+        const nextInventory = consumeInventoryItems(storedInventory, [
+          { itemId, quantity },
+        ]);
+        if (!nextInventory) {
+          return null;
+        }
+
+        const contributions = {
+          ...currentSecret.contributions,
+          [itemId]: currentContributed + quantity,
+        };
+        const dealMade = isMermaidBargainComplete(
+          currentRecipe.requirements,
+          contributions,
+        );
+        const mermaidSecret = { ...currentSecret, contributions, dealMade };
+        await transaction.put(inventoryKey, nextInventory);
+        await transaction.put("gameSession", {
+          ...storedSession,
+          mermaidSecret,
+          progress: recordGameAction(
+            storedSession.progress ?? createInitialGameProgress(),
+            player.locationId ?? DEFAULT_ISLAND_LOCATION_ID,
+          ),
+        } satisfies StoredGameSession);
+        return { inventory: nextInventory, mermaidSecret };
+      },
+    );
+
+    if (!contribution) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "The bargain changed or your materials are no longer available. Review its shared progress and try again.",
+      );
+      return;
+    }
+
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, contribution.inventory);
+    await this.broadcastRoomState();
+    if (contribution.mermaidSecret.dealMade) {
+      const bonus = calculateMermaidEscapeBonus(recipe.requirements);
+      this.broadcastGameActionResult(
+        attachment.roomId,
+        `The crew completed the mermaid's request. Her protection adds ${bonus} percentage points to escape chance.`,
+      );
+      return;
+    }
+
+    this.broadcastGameActionResult(
+      attachment.roomId,
+      `${player.name} contributed ${quantity} × ${INVENTORY_ITEMS[itemId].name}. Mermaid's request: ${formatMermaidBargainProgress(contribution.mermaidSecret)}.`,
+    );
+  }
+
+  private async revealMermaidForTesting(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const currentSecret = session.mermaidSecret;
+    if (currentSecret.discovered && !currentSecret.dealMade) {
+      this.sendGameActionResult(
+        socket,
+        attachment,
+        "The mermaid is already revealed. Follow her map pin to make the bargain.",
+      );
+      return;
+    }
+
+    const secret = currentSecret.dealMade
+      ? createMermaidSecret(currentSecret)
+      : currentSecret;
+    const mermaidSecret = { ...secret, discovered: true };
+    await this.ctx.storage.put("gameSession", {
+      ...session,
+      mermaidSecret,
+    } satisfies StoredGameSession);
+    await this.touchRoom();
+    await this.broadcastRoomState();
+    const recipe = getMermaidBargainRecipe(mermaidSecret.recipeId);
+    this.broadcastGameActionResult(
+      attachment.roomId,
+      `DEV: ${player.name} revealed the mermaid at ${getIslandLocation(mermaidSecret.locationId).name}. Request: ${formatMermaidBargainProgress(mermaidSecret)}. Reward: +${calculateMermaidEscapeBonus(recipe.requirements)} percentage points.`,
+    );
+  }
+
+  private async giveItemForTesting(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    command: {
+      targetClientId: string;
+      itemId: InventoryItemId;
+      quantity: number;
+    },
+  ): Promise<void> {
+    const player = await this.getStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const inventoryKey = this.getInventoryStorageKey(command.targetClientId);
+    const result = await this.ctx.storage.transaction(async (transaction) => {
+      const storedSession = await transaction.get<unknown>("gameSession");
+      if (!isStoredGameSession(storedSession)) {
+        throw new Error("Stored game session state is invalid.");
+      }
+
+      const target = storedSession.players.find(
+        (entry) => entry.clientId === command.targetClientId,
+      );
+      if (
+        !storedSession.started ||
+        (storedSession.phase !== undefined &&
+          storedSession.phase !== "active") ||
+        !target
+      ) {
+        return { status: "target_unavailable" as const };
+      }
+
+      const storedInventory = await transaction.get<unknown>(inventoryKey);
+      if (!isPlayerInventory(storedInventory)) {
+        throw new Error("Stored player inventory is invalid.");
+      }
+
+      const addition = addInventoryItems(
+        storedInventory,
+        command.itemId,
+        command.quantity,
+      );
+      if (addition.remaining > 0) {
+        return { status: "inventory_full" as const, target };
+      }
+      await transaction.put(inventoryKey, addition.inventory);
+      return {
+        status: "added" as const,
+        inventory: addition.inventory,
+        target,
+      };
+    });
+
+    if (result.status === "target_unavailable") {
+      this.sendRoomError(socket, attachment, "That player is no longer in this game.");
+      return;
+    }
+    if (result.status === "inventory_full") {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `${result.target.name}'s inventory does not have enough room for that amount.`,
+      );
+      return;
+    }
+
+    const targetSocket = this.getSocketForClient(result.target.clientId);
+    if (targetSocket) {
+      const targetAttachment: unknown = targetSocket.deserializeAttachment();
+      if (!isConnectionAttachment(targetAttachment)) {
+        throw new Error("The target player's connection state is invalid.");
+      }
+      this.sendInventoryState(targetSocket, targetAttachment, result.inventory);
+    }
+
+    await this.touchRoom();
+    this.broadcastGameActionResult(
+      attachment.roomId,
+      `DEV: ${player.name} gave ${command.quantity} × ${INVENTORY_ITEMS[command.itemId].name} to ${result.target.name}.`,
+    );
   }
 
   private async fishAtLocation(
@@ -3426,6 +3810,7 @@ export class Room extends DurableObject<Env> {
         crewObjectives: createInitialCrewObjectives(0),
         worldEventProgress: null,
         completedWorldEventIds: [],
+        mermaidSecret: createMermaidSecret(),
       };
     }
     if (!isStoredGameSession(stored)) {
@@ -3471,6 +3856,7 @@ export class Room extends DurableObject<Env> {
         stored.crewObjectives ?? createInitialCrewObjectives(seed),
       worldEventProgress: stored.worldEventProgress ?? null,
       completedWorldEventIds: stored.completedWorldEventIds ?? [],
+      mermaidSecret: normalizeMermaidSecret(stored.mermaidSecret),
     };
     const playerSurvivalWasNormalized = stored.players.some(
       (player, index) =>
@@ -3492,6 +3878,7 @@ export class Room extends DurableObject<Env> {
       stored.crewObjectives === undefined ||
       stored.worldEventProgress === undefined ||
       stored.completedWorldEventIds === undefined ||
+      !isStoredMermaidSecret(stored.mermaidSecret) ||
       playerSurvivalWasNormalized
     ) {
       await this.ctx.storage.put("gameSession", normalized);
@@ -3848,6 +4235,14 @@ export class Room extends DurableObject<Env> {
               ),
               worldEvent,
               worldEventProgress,
+              ...(session.mermaidSecret.discovered &&
+              !session.mermaidSecret.dealMade
+                ? {
+                    mermaidEncounter: createPublicMermaidEncounter(
+                      session.mermaidSecret,
+                    ),
+                  }
+                : {}),
               crewProject: session.crewProject,
               crewObjectives: session.crewObjectives,
               ...(session.launchResult
@@ -3899,9 +4294,17 @@ export class Room extends DurableObject<Env> {
       12,
       session.progress.complications * 3,
     );
+    const mermaidBonus = session.mermaidSecret.dealMade
+      ? calculateMermaidEscapeBonus(
+          getMermaidBargainRecipe(session.mermaidSecret.recipeId).requirements,
+        )
+      : 0;
     const escapeChance = Math.max(
       15,
-      Math.min(95, baseEscapeChance + supplyBonus - complicationPenalty),
+      Math.min(
+        100,
+        baseEscapeChance + supplyBonus - complicationPenalty + mermaidBonus,
+      ),
     );
     const connectedPlayerIds = new Set(
       session.players
@@ -3914,6 +4317,7 @@ export class Room extends DurableObject<Env> {
       baseEscapeChance,
       supplyBonus,
       complicationPenalty,
+      ...(mermaidBonus > 0 ? { mermaidBonus } : {}),
       escapeChance,
       readyVotes: session.launchVotes.filter((clientId) =>
         connectedPlayerIds.has(clientId),
@@ -4141,6 +4545,51 @@ function isWorldEventContributionCommand(
     hasMessageType(value, "world_event_contribute") &&
     "itemId" in value &&
     isInventoryItemId(value.itemId)
+  );
+}
+
+function isMermaidContributionCommand(
+  value: unknown,
+): value is {
+  type: "mermaid_contribute";
+  itemId: InventoryItemId;
+  quantity: number;
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "mermaid_contribute") &&
+    "itemId" in value &&
+    isInventoryItemId(value.itemId) &&
+    "quantity" in value &&
+    isUnsignedInteger(value.quantity) &&
+    value.quantity > 0 &&
+    value.quantity <= INVENTORY_STACK_LIMIT
+  );
+}
+
+function isDevGiveItemCommand(
+  value: unknown,
+): value is {
+  type: "dev_give_item";
+  targetClientId: string;
+  itemId: InventoryItemId;
+  quantity: number;
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "dev_give_item") &&
+    "targetClientId" in value &&
+    typeof value.targetClientId === "string" &&
+    value.targetClientId.length > 0 &&
+    value.targetClientId.length <= 128 &&
+    "itemId" in value &&
+    isInventoryItemId(value.itemId) &&
+    "quantity" in value &&
+    isUnsignedInteger(value.quantity) &&
+    value.quantity > 0 &&
+    value.quantity <= INVENTORY_STACK_LIMIT * INVENTORY_SLOT_COUNT
   );
 }
 
@@ -4548,6 +4997,200 @@ function generateSessionSeed(): number {
   return seed || 1;
 }
 
+function createMermaidDiscoveryChances(): Pick<
+  StoredMermaidSecret,
+  "perfectSearchChancePercent" | "almostPerfectSearchChancePercent"
+> {
+  const { perfect, almostPerfect } =
+    GAMEPLAY_CONFIG.mermaid.discoveryChancePercent;
+  return {
+    perfectSearchChancePercent:
+      perfect.min + randomArrayIndex(perfect.max - perfect.min + 1),
+    almostPerfectSearchChancePercent:
+      almostPerfect.min +
+      randomArrayIndex(almostPerfect.max - almostPerfect.min + 1),
+  };
+}
+
+function createMermaidSecret(
+  previousSecret?: StoredMermaidSecret,
+  locationOverride?: IslandLocationId,
+): StoredMermaidSecret {
+  const locations = ISLAND_LOCATIONS.filter(
+    (location) =>
+      location.id !== DEFAULT_ISLAND_LOCATION_ID &&
+      location.features.some((feature) => feature === "water"),
+  );
+  if (locations.length === 0) {
+    throw new Error("Mermaid encounter locations and offerings must be configured.");
+  }
+
+  const newLocations = locationOverride
+    ? locations.filter((location) => location.id === locationOverride)
+    : previousSecret
+      ? locations.filter(
+          (location) => location.id !== previousSecret.locationId,
+        )
+      : locations;
+  if (locationOverride && newLocations.length === 0) {
+    throw new Error("The legacy mermaid location is not configured.");
+  }
+  const newRecipes = previousSecret
+    ? MERMAID_BARGAIN_RECIPES.filter(
+        (recipe) => recipe.id !== previousSecret.recipeId,
+      )
+    : MERMAID_BARGAIN_RECIPES;
+  const locationPool = locationOverride
+    ? newLocations
+    : newLocations.length > 0
+      ? newLocations
+      : locations;
+  const recipePool =
+    newRecipes.length > 0 ? newRecipes : MERMAID_BARGAIN_RECIPES;
+  const location = locationPool[randomArrayIndex(locationPool.length)];
+  const recipe = recipePool[randomArrayIndex(recipePool.length)];
+  if (!location || !recipe) {
+    throw new Error("A mermaid encounter could not be selected.");
+  }
+
+  return {
+    locationId: location.id,
+    recipeId: recipe.id,
+    contributions: {},
+    discovered: false,
+    dealMade: false,
+    ...createMermaidDiscoveryChances(),
+  };
+}
+
+function normalizeMermaidSecret(
+  value: unknown,
+): StoredMermaidSecret {
+  if (isStoredMermaidSecret(value)) {
+    return value;
+  }
+  if (isStoredMermaidSecretBeforeDiscoveryOdds(value)) {
+    return {
+      ...value,
+      ...createMermaidDiscoveryChances(),
+    };
+  }
+  if (!isLegacyStoredMermaidSecret(value)) {
+    return createMermaidSecret();
+  }
+
+  if (!value.dealMade) {
+    return {
+      ...createMermaidSecret(undefined, value.locationId),
+      discovered: value.discovered,
+    };
+  }
+
+  const completedRecipe = MERMAID_BARGAIN_RECIPES.find(
+    (recipe) =>
+      calculateMermaidEscapeBonus(recipe.requirements) ===
+      GAMEPLAY_CONFIG.mermaid.maxEscapeBonus,
+  );
+  if (!completedRecipe) {
+    throw new Error("A maximum-reward mermaid bargain must be configured.");
+  }
+  return {
+    locationId: value.locationId,
+    recipeId: completedRecipe.id,
+    contributions: { ...completedRecipe.requirements },
+    discovered: true,
+    dealMade: true,
+    ...createMermaidDiscoveryChances(),
+  };
+}
+
+function createPublicMermaidEncounter(secret: StoredMermaidSecret) {
+  const recipe = getMermaidBargainRecipe(secret.recipeId);
+  return {
+    locationId: secret.locationId,
+    requirements: recipe.requirements,
+    contributions: secret.contributions,
+    escapeBonus: calculateMermaidEscapeBonus(recipe.requirements),
+  };
+}
+
+function getMermaidBargainRecipe(
+  recipeId: MermaidBargainRecipeId,
+): {
+  id: MermaidBargainRecipeId;
+  requirements: Partial<Record<InventoryItemId, number>>;
+} {
+  const recipe = MERMAID_BARGAIN_RECIPES.find(
+    (entry) => entry.id === recipeId,
+  );
+  if (!recipe) {
+    throw new Error("The mermaid's bargain recipe is not configured.");
+  }
+  return recipe;
+}
+
+function calculateMermaidEscapeBonus(
+  requirements: Partial<Record<InventoryItemId, number>>,
+): number {
+  const difficultyWeights = {
+    common: 1,
+    uncommon: 2,
+    rare: 3,
+    epic: 4,
+    legendary: 5,
+  } as const;
+  const difficulty = Object.entries(requirements).reduce(
+    (total, [itemId, quantity]) => {
+      if (!isInventoryItemId(itemId) || typeof quantity !== "number") {
+        throw new Error("The mermaid's bargain requirements are invalid.");
+      }
+      return total + difficultyWeights[INVENTORY_ITEMS[itemId].rarity] * quantity;
+    },
+    0,
+  );
+  if (difficulty < 1) {
+    throw new Error("The mermaid's bargain needs at least one offering.");
+  }
+
+  const boundedDifficulty = Math.min(difficulty, 20);
+  const difficultyProgress = (boundedDifficulty - 1) / 19;
+  const bonusRange =
+    GAMEPLAY_CONFIG.mermaid.maxEscapeBonus -
+    GAMEPLAY_CONFIG.mermaid.minEscapeBonus;
+  return Math.round(
+    GAMEPLAY_CONFIG.mermaid.minEscapeBonus +
+      difficultyProgress * bonusRange,
+  );
+}
+
+function isMermaidBargainComplete(
+  requirements: Partial<Record<InventoryItemId, number>>,
+  contributions: Partial<Record<InventoryItemId, number>>,
+): boolean {
+  return Object.entries(requirements).every(
+    ([itemId, quantity]) =>
+      isInventoryItemId(itemId) &&
+      contributions[itemId] === quantity,
+  );
+}
+
+function formatMermaidBargainProgress(secret: StoredMermaidSecret): string {
+  const recipe = getMermaidBargainRecipe(secret.recipeId);
+  return Object.entries(recipe.requirements)
+    .map(([itemId, quantity]) => {
+      if (!isInventoryItemId(itemId)) {
+        throw new Error("The mermaid's bargain contains an invalid material.");
+      }
+      return `${INVENTORY_ITEMS[itemId].name} ${secret.contributions[itemId] ?? 0}/${quantity}`;
+    })
+    .join(" · ");
+}
+
+function randomArrayIndex(length: number): number {
+  const value = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0;
+  return value % length;
+}
+
 function generateNextSessionSeed(previousSeed: number): number {
   const seed = generateSessionSeed();
   if (seed !== previousSeed) {
@@ -4890,6 +5533,141 @@ async function hashResumeToken(resumeToken: string): Promise<string> {
   ).join("");
 }
 
+function isStoredMermaidSecret(
+  value: unknown,
+): value is StoredMermaidSecret {
+  const { perfect, almostPerfect } =
+    GAMEPLAY_CONFIG.mermaid.discoveryChancePercent;
+  if (
+    !isStoredMermaidSecretBase(value) ||
+    !("perfectSearchChancePercent" in value) ||
+    !isMermaidSearchChancePercent(value.perfectSearchChancePercent, perfect) ||
+    !("almostPerfectSearchChancePercent" in value) ||
+    !isMermaidSearchChancePercent(
+      value.almostPerfectSearchChancePercent,
+      almostPerfect,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isStoredMermaidSecretBeforeDiscoveryOdds(
+  value: unknown,
+): value is StoredMermaidSecretBeforeDiscoveryOdds {
+  return (
+    isStoredMermaidSecretBase(value) &&
+    !("perfectSearchChancePercent" in value) &&
+    !("almostPerfectSearchChancePercent" in value)
+  );
+}
+
+function isStoredMermaidSecretBase(
+  value: unknown,
+): value is StoredMermaidSecretBeforeDiscoveryOdds {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("locationId" in value) ||
+    !isMermaidLocationId(value.locationId) ||
+    !("recipeId" in value) ||
+    !isMermaidBargainRecipeId(value.recipeId) ||
+    !("contributions" in value) ||
+    !isStoredMermaidContributions(
+      value.contributions,
+      getMermaidBargainRecipe(value.recipeId).requirements,
+    ) ||
+    !("discovered" in value) ||
+    typeof value.discovered !== "boolean" ||
+    !("dealMade" in value) ||
+    typeof value.dealMade !== "boolean"
+  ) {
+    return false;
+  }
+
+  const recipe = getMermaidBargainRecipe(value.recipeId);
+  return (
+    (!value.dealMade || value.discovered) &&
+    value.dealMade ===
+      isMermaidBargainComplete(recipe.requirements, value.contributions)
+  );
+}
+
+function isMermaidSearchChancePercent(
+  value: unknown,
+  range: { min: number; max: number },
+): value is number {
+  return (
+    isUnsignedInteger(value) &&
+    value >= range.min &&
+    value <= range.max
+  );
+}
+
+function isLegacyStoredMermaidSecret(
+  value: unknown,
+): value is LegacyStoredMermaidSecret {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "locationId" in value &&
+    isMermaidLocationId(value.locationId) &&
+    "offerItemId" in value &&
+    isInventoryItemId(value.offerItemId) &&
+    "discovered" in value &&
+    typeof value.discovered === "boolean" &&
+    "dealMade" in value &&
+    typeof value.dealMade === "boolean" &&
+    (!value.dealMade || value.discovered)
+  );
+}
+
+function isMermaidLocationId(value: unknown): value is IslandLocationId {
+  return (
+    isIslandLocationId(value) &&
+    ISLAND_LOCATIONS.some(
+      (location) =>
+        location.id === value &&
+        location.id !== DEFAULT_ISLAND_LOCATION_ID &&
+        location.features.some((feature) => feature === "water"),
+    )
+  );
+}
+
+function isMermaidBargainRecipeId(
+  value: unknown,
+): value is MermaidBargainRecipeId {
+  return MERMAID_BARGAIN_RECIPES.some((recipe) => recipe.id === value);
+}
+
+function isStoredMermaidContributions(
+  value: unknown,
+  requirements: Partial<Record<InventoryItemId, number>>,
+): value is Partial<Record<InventoryItemId, number>> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).length <= Object.keys(requirements).length &&
+    Object.entries(value).every(
+      ([itemId, quantity]) =>
+        isInventoryItemId(itemId) &&
+        isUnsignedInteger(quantity) &&
+        quantity > 0 &&
+        quantity <= (requirements[itemId] ?? 0),
+    )
+  );
+}
+
+function isUnsignedInteger(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0
+  );
+}
+
 function isStoredGameSession(value: unknown): value is StoredGameSession {
   if (
     typeof value !== "object" ||
@@ -4948,7 +5726,11 @@ function isStoredGameSession(value: unknown): value is StoredGameSession {
         value.completedWorldEventIds.length > 512 ||
         !value.completedWorldEventIds.every(isWorldEventId) ||
         new Set(value.completedWorldEventIds).size !==
-          value.completedWorldEventIds.length))
+          value.completedWorldEventIds.length)) ||
+    ("mermaidSecret" in value &&
+      !isStoredMermaidSecret(value.mermaidSecret) &&
+      !isStoredMermaidSecretBeforeDiscoveryOdds(value.mermaidSecret) &&
+      !isLegacyStoredMermaidSecret(value.mermaidSecret))
   ) {
     return false;
   }

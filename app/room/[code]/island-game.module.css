@@ -381,6 +381,23 @@
   background: var(--game-cream);
 }
 
+.mermaidMapMarker {
+  position: absolute;
+  z-index: 2;
+  top: 28px;
+  left: calc(50% + 12px);
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 2px solid var(--game-ink);
+  border-radius: 50%;
+  background: var(--game-mint);
+  box-shadow: 2px 2px 0 var(--game-ink);
+  font-size: 17px;
+  pointer-events: none;
+}
+
 .locationStaminaIcon {
   position: absolute;
   top: -9px;
@@ -2870,7 +2887,7 @@
 
 .gameToast {
   position: absolute;
-  z-index: 8;
+  z-index: 15;
   top: max(14px, calc(env(safe-area-inset-top) + 10px));
   left: 50%;
   display: flex;
@@ -4477,7 +4494,9 @@
 }
 
 .worldEventCollapse,
-.worldEventCollapsed {
+.worldEventCollapsed,
+.mermaidCollapse,
+.mermaidCollapsed {
   display: grid;
   place-items: center;
   border: 2px solid var(--game-ink);
@@ -4501,13 +4520,28 @@
   line-height: 1;
 }
 
+.mermaidCollapse {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 18px;
+  line-height: 1;
+}
+
 .worldEventCollapse:hover,
-.worldEventCollapsed:hover {
+.worldEventCollapsed:hover,
+.mermaidCollapse:hover,
+.mermaidCollapsed:hover {
   background: var(--game-mint);
 }
 
 .worldEventCollapse:focus-visible,
-.worldEventCollapsed:focus-visible {
+.worldEventCollapsed:focus-visible,
+.mermaidCollapse:focus-visible,
+.mermaidCollapsed:focus-visible {
   outline: 3px solid var(--game-coral);
   outline-offset: 3px;
 }
@@ -4516,6 +4550,17 @@
   position: absolute;
   z-index: 3;
   top: calc(max(16px, env(safe-area-inset-top)) + 102px);
+  right: max(16px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  font-size: 21px;
+}
+
+.mermaidCollapsed {
+  position: absolute;
+  z-index: 3;
+  top: calc(max(16px, env(safe-area-inset-top)) + 152px);
   right: max(16px, env(safe-area-inset-right));
   width: 40px;
   height: 40px;
@@ -4556,6 +4601,110 @@
   border-top: 1px solid rgb(24 58 54 / 18%);
   color: #263d35;
   font-weight: 800;
+}
+
+.mermaidBanner {
+  position: absolute;
+  z-index: 3;
+  top: calc(max(16px, env(safe-area-inset-top)) + 102px);
+  right: max(16px, env(safe-area-inset-right));
+  display: grid;
+  width: min(300px, calc(100vw - 32px));
+  gap: 6px;
+  padding: 12px;
+  border: 2px solid var(--game-ink);
+  border-radius: 12px;
+  background: var(--game-mint);
+  box-shadow: 3px 3px 0 var(--game-ink);
+  color: var(--game-ink);
+}
+
+.mermaidKicker {
+  color: #46564c;
+  font-size: 8px;
+  font-weight: 950;
+  letter-spacing: 0.1em;
+}
+
+.mermaidKicker span {
+  color: #7d4d89;
+}
+
+.mermaidBanner>strong {
+  font-size: 14px;
+  font-weight: 950;
+}
+
+.mermaidBanner>p {
+  margin: 0;
+  color: #334b42;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.mermaidBanner>.mermaidOfferHint {
+  font-weight: 850;
+}
+
+.mermaidRequirements {
+  display: grid;
+  gap: 5px;
+}
+
+.mermaidRequirement {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px 7px;
+  border: 1px solid rgb(24 58 54 / 22%);
+  border-radius: 7px;
+  background: rgb(255 255 255 / 45%);
+}
+
+.mermaidRequirement[data-complete="true"] {
+  background: rgb(144 190 135 / 35%);
+}
+
+.mermaidRequirementName {
+  overflow-wrap: anywhere;
+  font-size: 10px;
+  font-weight: 900;
+}
+
+.mermaidRequirementProgress {
+  color: #334b42;
+  font-size: 9px;
+  font-weight: 850;
+}
+
+.mermaidRequirement>button {
+  grid-column: 1 / -1;
+  min-height: 28px;
+  padding: 6px 10px;
+  border: 2px solid var(--game-ink);
+  border-radius: 7px;
+  background: var(--game-sun);
+  box-shadow: 2px 2px 0 var(--game-ink);
+  color: var(--game-ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 900;
+}
+
+.mermaidRequirement>button:hover:not(:disabled) {
+  background: var(--game-coral);
+}
+
+.mermaidRequirement>button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.mermaidRequirement>button:focus-visible {
+  outline: 3px solid var(--game-coral);
+  outline-offset: 3px;
 }
 
 .crewProject {
@@ -4936,6 +5085,95 @@
   color: var(--game-ink);
 }
 
+.developerMenuModal {
+  width: min(430px, 100%);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  padding: clamp(16px, 3vw, 24px);
+  border: 2px solid #d6c48f;
+  border-radius: 13px;
+  background: var(--game-cream);
+  box-shadow: 7px 7px 0 var(--game-ink);
+  color: var(--game-ink);
+}
+
+.developerMenuDescription {
+  margin: 0 0 14px;
+  color: var(--game-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.developerMenuAction {
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 14px;
+  border: 1px solid var(--game-ink);
+  border-radius: 7px;
+  background: var(--game-coral);
+  box-shadow: 2px 2px 0 var(--game-ink);
+  color: var(--game-ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.developerMenuAction:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--game-ink);
+  background: var(--game-sun);
+}
+
+.developerMenuAction:focus-visible {
+  outline: 3px solid var(--game-teal);
+  outline-offset: 3px;
+}
+
+.developerMenuAction:disabled,
+.developerMenuAction:disabled:hover {
+  transform: none;
+  background: var(--game-coral);
+  box-shadow: 2px 2px 0 var(--game-ink);
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.developerMenuGiveForm {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #d6c48f;
+}
+
+.developerMenuField {
+  display: grid;
+  gap: 5px;
+  color: var(--game-ink);
+  font-size: 10px;
+  font-weight: 900;
+}
+
+.developerMenuField select,
+.developerMenuField input {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid #a99a71;
+  border-radius: 6px;
+  background: #fffdf7;
+  color: var(--game-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.developerMenuField select:focus-visible,
+.developerMenuField input:focus-visible {
+  outline: 3px solid var(--game-teal);
+  outline-offset: 2px;
+}
+
 .howToPlayHeading {
   display: flex;
   align-items: flex-start;
@@ -5043,8 +5281,17 @@
     width: min(290px, calc(100vw - 28px));
   }
 
+  .mermaidBanner {
+    top: calc(max(16px, env(safe-area-inset-top)) + 252px);
+    width: min(300px, calc(100vw - 28px));
+  }
+
   .worldEventCollapsed {
     top: calc(max(16px, env(safe-area-inset-top)) + 160px);
+  }
+
+  .mermaidCollapsed {
+    top: calc(max(16px, env(safe-area-inset-top)) + 252px);
   }
 
   .worldEventBanner>p:not(.worldEventTask) {
@@ -5067,8 +5314,16 @@
     top: calc(max(16px, env(safe-area-inset-top)) + 206px);
   }
 
+  .mermaidBanner {
+    top: calc(max(16px, env(safe-area-inset-top)) + 298px);
+  }
+
   .worldEventCollapsed {
     top: calc(max(16px, env(safe-area-inset-top)) + 206px);
+  }
+
+  .mermaidCollapsed {
+    top: calc(max(16px, env(safe-area-inset-top)) + 298px);
   }
 }
 
@@ -5081,8 +5336,17 @@
     transform: none;
   }
 
+  .mermaidBanner {
+    top: 112px;
+    width: min(260px, calc(100vw - 24px));
+  }
+
   .worldEventCollapsed {
     top: 8px;
+  }
+
+  .mermaidCollapsed {
+    top: 164px;
   }
 
   .worldEventBanner>p:not(.worldEventTask) {

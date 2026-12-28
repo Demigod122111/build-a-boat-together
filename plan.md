@@ -49,6 +49,7 @@ For the MVP:
 - A focused starting catalog of about 30 materials and boat parts, expandable in later passes while keeping the short escape loop readable.
 - A short, authored set of search results and complications, selected from a shuffled pool to make rematches vary.
 - Short timing-based scavenging, rotating landmark tasks, seeded crew objectives, nearby item handoffs, quick coordination signals, and an optional shared rescue-beacon objective.
+- A server-hidden, one-time shared mermaid encounter with a different shoreline location and randomized multi-material request each run; perfect and almost-perfect searches there use per-game discovery chances in the 40–60% and 5–25% ranges. Partial crew contributions remain visible at her map pin, and completing a harder request adds a scaled 25–50 percentage points to escape chance, capped at 100%.
 - Four boat improvement categories: hull, steering, propulsion, and safety.
 - Craftable intermediate parts that connect resource gathering to stronger boat upgrades.
 - A lobby, ready/start flow, shared game state, launch screen, and ending/rematch flow.

@@ -62,6 +62,14 @@ export const GAMEPLAY_CONFIG = {
         escapeBonus: 3,
         maxCooperativeEscapeBonus: 10,
     },
+    mermaid: {
+        minEscapeBonus: 25,
+        maxEscapeBonus: 50,
+        discoveryChancePercent: {
+            perfect: { min: 40, max: 60 },
+            almostPerfect: { min: 5, max: 25 },
+        },
+    },
 } as const;
 
 export const CREW_OBJECTIVE_DEFINITIONS = {

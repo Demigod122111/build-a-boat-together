@@ -16,9 +16,11 @@ import {
   INVENTORY_ITEMS,
   INVENTORY_RARITIES,
   INVENTORY_SLOT_COUNT,
+  INVENTORY_STACK_LIMIT,
   addInventoryItems,
   consumeInventoryItems,
   countInventoryItem,
+  isInventoryItemId,
   type InventoryItemId,
   type InventoryRecipe,
   type InventoryRecipeId,
@@ -220,6 +222,9 @@ export default function IslandGame({
   onContributeProject,
   onContributeObjective,
   onContributeWorldEvent,
+  onContributeMermaid,
+  onDevSpawnMermaid,
+  onDevGiveItem,
   onPickUpLocationItem,
   onCraftRecipe,
   onInstallBoatComponent,
@@ -266,6 +271,13 @@ export default function IslandGame({
     itemId: InventoryItemId,
   ) => void;
   onContributeWorldEvent: (itemId: InventoryItemId) => void;
+  onContributeMermaid: (itemId: InventoryItemId, quantity: number) => void;
+  onDevSpawnMermaid: () => void;
+  onDevGiveItem: (
+    targetClientId: string,
+    itemId: InventoryItemId,
+    quantity: number,
+  ) => void;
   onPickUpLocationItem: (dropId: string) => void;
   onCraftRecipe: (recipeId: InventoryRecipeId) => void;
   onInstallBoatComponent: (recipeId: BoatComponentRecipeId) => void;
@@ -283,6 +295,7 @@ export default function IslandGame({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const crewTriggerRef = useRef<HTMLButtonElement>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
+  const developerMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const howToPlayTriggerRef = useRef<HTMLButtonElement>(null);
   const crewBoardTriggerRef = useRef<HTMLButtonElement>(null);
   const crewBoardCloseRef = useRef<HTMLButtonElement>(null);
@@ -344,6 +357,7 @@ export default function IslandGame({
   const activeChallengeExpiry = activeScavengeChallenge?.expiresAt ?? 0;
   const [mapTutorialOpen, setMapTutorialOpen] = useState(false);
   const [howToPlayOpen, setHowToPlayOpen] = useState(false);
+  const [developerMenuOpen, setDeveloperMenuOpen] = useState(false);
   const [crewBoardOpen, setCrewBoardOpen] = useState(false);
   const [inventoryTab, setInventoryTab] = useState<"pack" | "recipes">("pack");
   const [chatDraft, setChatDraft] = useState("");
@@ -378,6 +392,7 @@ export default function IslandGame({
   const [worldEventCollapsedKey, setWorldEventCollapsedKey] = useState<
     string | null
   >(null);
+  const [mermaidCollapsed, setMermaidCollapsed] = useState(false);
   const challengeResolverRef = useRef(onResolveScavengeChallenge);
   const resolvedChallengeIdRef = useRef<string | null>(null);
   const itemUseCooldownTimeoutRef = useRef<number | null>(null);
@@ -444,6 +459,9 @@ export default function IslandGame({
   const boatAssessment = calculateBoatAssessment(currentBoat);
   const launchReadiness = game?.launchReadiness;
   const worldEvent = game?.worldEvent ?? null;
+  const mermaidEncounter = game?.mermaidEncounter ?? null;
+  const isAtMermaidLocation =
+    mermaidEncounter?.locationId === currentLocationId;
   const activeEventId = worldEvent?.id ?? null;
   const activeEventKey = worldEvent
     ? `${worldEvent.id}:${worldEvent.endsAt}`
@@ -836,6 +854,11 @@ export default function IslandGame({
   const closeHowToPlay = useCallback(() => {
     setHowToPlayOpen(false);
     howToPlayTriggerRef.current?.focus();
+  }, []);
+
+  const closeDeveloperMenu = useCallback(() => {
+    setDeveloperMenuOpen(false);
+    developerMenuTriggerRef.current?.focus();
   }, []);
 
   const closeCrewBoard = useCallback(() => {
@@ -1830,6 +1853,7 @@ export default function IslandGame({
               !movingPlayerIds.has(player.clientId),
           );
           const isCurrentLocation = currentLocationId === location.id;
+          const hasMermaidEncounter = mermaidEncounter?.locationId === location.id;
           const isNearbyLocation = nearbyLocationIds.has(location.id);
           const needsTravelStamina =
             !isCurrentLocation &&
@@ -1840,7 +1864,7 @@ export default function IslandGame({
             .join(", ");
           return (
             <button
-              aria-label={`${location.name}${isCurrentLocation ? ", your current location" : ""}. ${locationPlayers.length} crew members here${crewNames ? `: ${crewNames}` : ""}.${!isCurrentLocation && !isNearbyLocation ? " Not nearby; travel through connected locations first." : needsTravelStamina ? ` Not enough stamina to travel; have ${survival.stamina}, need ${SURVIVAL_CONFIG.travelStaminaCost}.` : isCurrentLocation ? "" : " Click to travel."}`}
+              aria-label={`${location.name}${isCurrentLocation ? ", your current location" : ""}. ${locationPlayers.length} crew members here${crewNames ? `: ${crewNames}` : ""}.${hasMermaidEncounter ? " A mermaid is waiting here." : ""}${!isCurrentLocation && !isNearbyLocation ? " Not nearby; travel through connected locations first." : needsTravelStamina ? ` Not enough stamina to travel; have ${survival.stamina}, need ${SURVIVAL_CONFIG.travelStaminaCost}.` : isCurrentLocation ? "" : " Click to travel."}`}
               aria-pressed={isCurrentLocation}
               className={`${styles.mapLocation} ${isCurrentLocation ? styles.mapLocationCurrent : ""} ${needsTravelStamina ? styles.mapLocationLowStamina : ""}`}
               disabled={
@@ -1856,7 +1880,7 @@ export default function IslandGame({
                 left: `${viewportSize.width / 2 + (location.x * ISLAND_WORLD_SCALE - cameraView.x) * cameraView.zoom}px`,
                 top: `${viewportSize.height / 2 + (location.y * ISLAND_WORLD_SCALE - cameraView.y) * cameraView.zoom}px`,
               }}
-              title={`${location.name}: ${location.description} · ${!isCurrentLocation && !isNearbyLocation ? "Travel through connected locations to reach it" : needsTravelStamina ? `Need ${SURVIVAL_CONFIG.travelStaminaCost} stamina; you have ${survival.stamina}` : isCurrentLocation ? "Your current location" : `${SURVIVAL_CONFIG.travelStaminaCost} stamina to travel`}`}
+              title={`${location.name}: ${location.description}${hasMermaidEncounter ? " · A mermaid is waiting here" : ""} · ${!isCurrentLocation && !isNearbyLocation ? "Travel through connected locations to reach it" : needsTravelStamina ? `Need ${SURVIVAL_CONFIG.travelStaminaCost} stamina; you have ${survival.stamina}` : isCurrentLocation ? "Your current location" : `${SURVIVAL_CONFIG.travelStaminaCost} stamina to travel`}`}
               type="button"
             >
               <span className={styles.mapLocationCrew} aria-hidden="true">
@@ -1884,6 +1908,11 @@ export default function IslandGame({
                   <span className={styles.locationStaminaIcon}>!</span>
                 )}
               </span>
+              {hasMermaidEncounter && (
+                <span className={styles.mermaidMapMarker} aria-hidden="true">
+                  🧜‍♀️
+                </span>
+              )}
               <span
                 className={styles.mapLocationLabel}
                 style={{
@@ -2016,6 +2045,19 @@ export default function IslandGame({
                       ×
                     </button>
                   </div>
+
+                  {process.env.NODE_ENV === "development" && (
+                    <button
+                      aria-expanded={developerMenuOpen}
+                      aria-haspopup="dialog"
+                      className={styles.howToPlayButton}
+                      onClick={() => setDeveloperMenuOpen(true)}
+                      ref={developerMenuTriggerRef}
+                      type="button"
+                    >
+                      Developer menu
+                    </button>
+                  )}
 
                   <button
                     aria-expanded={howToPlayOpen}
@@ -2811,6 +2853,95 @@ export default function IslandGame({
           </aside>
         ))}
 
+      {mermaidEncounter &&
+        (mermaidCollapsed ? (
+          <button
+            aria-expanded={false}
+            aria-label="Open mermaid bargain"
+            className={styles.mermaidCollapsed}
+            onClick={() => setMermaidCollapsed(false)}
+            type="button"
+          >
+            <span aria-hidden="true">✧</span>
+          </button>
+        ) : (
+          <aside
+            aria-label="Shared mermaid bargain"
+            aria-live="polite"
+            className={styles.mermaidBanner}
+          >
+            <button
+              aria-expanded={true}
+              aria-label="Collapse mermaid bargain"
+              className={styles.mermaidCollapse}
+              onClick={() => setMermaidCollapsed(true)}
+              type="button"
+            >
+              −
+            </button>
+            <span className={styles.mermaidKicker}>
+              <span aria-hidden="true">✧</span> SHARED CREW ENCOUNTER
+            </span>
+            <strong>A mermaid in the shallows</strong>
+            <p>
+              She asks the entire crew to bring the offerings below. You may
+              bring them back to her one at a time.
+            </p>
+            <div className={styles.mermaidRequirements}>
+              {Object.entries(mermaidEncounter.requirements).map(
+                ([itemId, requiredQuantity]) => {
+                  if (!isInventoryItemId(itemId)) {
+                    return null;
+                  }
+                  const contributed =
+                    mermaidEncounter.contributions[itemId] ?? 0;
+                  const remaining = requiredQuantity - contributed;
+                  const available = inventory
+                    ? countInventoryItem(inventory, itemId)
+                    : 0;
+                  const quantityToContribute = Math.min(remaining, available);
+                  const itemName = INVENTORY_ITEMS[itemId].name;
+                  return (
+                    <div
+                      className={styles.mermaidRequirement}
+                      data-complete={remaining === 0}
+                      key={itemId}
+                    >
+                      <span className={styles.mermaidRequirementName}>
+                        {itemName}
+                      </span>
+                      <span className={styles.mermaidRequirementProgress}>
+                        {contributed}/{requiredQuantity}
+                      </span>
+                      <button
+                        disabled={
+                          !isAtMermaidLocation || quantityToContribute === 0
+                        }
+                        onClick={() =>
+                          onContributeMermaid(itemId, quantityToContribute)
+                        }
+                        type="button"
+                      >
+                        {remaining === 0
+                          ? "Complete"
+                          : quantityToContribute > 0
+                            ? `Contribute ${quantityToContribute}`
+                            : `Need ${remaining}`}
+                      </button>
+                    </div>
+                  );
+                },
+              )}
+            </div>
+            <p className={styles.mermaidOfferHint}>
+              {isAtMermaidLocation
+                ? "Choose any requested material you have to contribute."
+                : `Return to ${getIslandLocation(mermaidEncounter.locationId).name} to contribute.`}
+              {` Protection will add +${mermaidEncounter.escapeBonus} percentage points to escape chance.`}
+            </p>
+          </aside>
+        ))}
+
       <div className={styles.inventoryDock}>
         <div className={styles.dockButtons}>
           <button
@@ -3581,7 +3712,7 @@ export default function IslandGame({
               <p className={styles.boatEstimateNote}>
                 {boatAssessment.completedCategories}/4 parts installed.
                 {launchReadiness &&
-                  ` Supplies and crew tasks +${launchReadiness.supplyBonus}% · rough-sea penalty −${launchReadiness.complicationPenalty}%.`}
+                  ` Supplies and crew tasks +${launchReadiness.supplyBonus}% · rough-sea penalty −${launchReadiness.complicationPenalty}%${launchReadiness.mermaidBonus ? ` · mermaid protection +${launchReadiness.mermaidBonus}%` : ""}.`}
               </p>
               {(crewProject || crewObjectives) && (
                 <button
@@ -4094,6 +4225,18 @@ export default function IslandGame({
       {howToPlayOpen && (
         <HowToPlayModal
           onClose={closeHowToPlay}
+          reducedMotion={Boolean(reducedMotion)}
+        />
+      )}
+      {developerMenuOpen && process.env.NODE_ENV === "development" && (
+        <DeveloperMenuModal
+          onClose={closeDeveloperMenu}
+          onSpawnMermaid={() => {
+            onDevSpawnMermaid();
+            closeDeveloperMenu();
+          }}
+          onGiveItem={onDevGiveItem}
+          players={players}
           reducedMotion={Boolean(reducedMotion)}
         />
       )}
@@ -4922,6 +5065,178 @@ function LeaveRoomConfirmModal({
             Leave room
           </button>
         </div>
+      </section>
+    </motion.div>
+  );
+}
+
+function DeveloperMenuModal({
+  onClose,
+  onSpawnMermaid,
+  onGiveItem,
+  players,
+  reducedMotion,
+}: {
+  onClose: () => void;
+  onSpawnMermaid: () => void;
+  onGiveItem: (
+    targetClientId: string,
+    itemId: InventoryItemId,
+    quantity: number,
+  ) => void;
+  players: RoomPlayer[];
+  reducedMotion: boolean;
+}) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const giveItemButtonRef = useRef<HTMLButtonElement>(null);
+  const [targetClientId, setTargetClientId] = useState(
+    players[0]?.clientId ?? "",
+  );
+  const [itemId, setItemId] = useState<InventoryItemId>("coconut");
+  const [quantity, setQuantity] = useState("1");
+  const maxQuantity = INVENTORY_SLOT_COUNT * INVENTORY_STACK_LIMIT;
+  const parsedQuantity = Number(quantity);
+  const selectedTargetClientId = players.some(
+    (player) => player.clientId === targetClientId,
+  )
+    ? targetClientId
+    : (players[0]?.clientId ?? "");
+  const canGiveItem =
+    selectedTargetClientId.length > 0 &&
+    Number.isSafeInteger(parsedQuantity) &&
+    parsedQuantity >= 1 &&
+    parsedQuantity <= maxQuantity;
+
+  return (
+    <motion.div
+      animate={{ opacity: 1 }}
+      aria-describedby="developer-menu-description"
+      aria-labelledby="developer-menu-title"
+      aria-modal="true"
+      className={styles.howToPlayBackdrop}
+      initial={reducedMotion ? false : { opacity: 0 }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          onClose();
+        } else if (event.key === "Tab") {
+          if (
+            event.shiftKey &&
+            document.activeElement === closeButtonRef.current
+          ) {
+            event.preventDefault();
+            giveItemButtonRef.current?.focus();
+          } else if (
+            !event.shiftKey &&
+            document.activeElement === giveItemButtonRef.current
+          ) {
+            event.preventDefault();
+            closeButtonRef.current?.focus();
+          }
+        }
+      }}
+      role="dialog"
+      transition={{ duration: reducedMotion ? 0 : 0.18 }}
+    >
+      <section className={styles.developerMenuModal}>
+        <header className={styles.howToPlayHeading}>
+          <div>
+            <p className={styles.settingsKicker}>DEVELOPER TOOLS</p>
+            <h2 id="developer-menu-title">Developer menu</h2>
+          </div>
+          <button
+            aria-label="Close developer menu"
+            autoFocus
+            className={styles.howToPlayClose}
+            onClick={onClose}
+            ref={closeButtonRef}
+            type="button"
+          >
+            ×
+          </button>
+        </header>
+        <p
+          className={styles.developerMenuDescription}
+          id="developer-menu-description"
+        >
+          Test hidden encounters and grant inventory items to any crew member.
+        </p>
+        <button
+          className={styles.developerMenuAction}
+          onClick={onSpawnMermaid}
+          type="button"
+        >
+          Spawn / reveal mermaid
+        </button>
+        <form
+          className={styles.developerMenuGiveForm}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canGiveItem) {
+              onGiveItem(selectedTargetClientId, itemId, parsedQuantity);
+            }
+          }}
+        >
+          <label className={styles.developerMenuField}>
+            Player
+            <select
+              onChange={(event) => setTargetClientId(event.currentTarget.value)}
+              value={selectedTargetClientId}
+            >
+              {players.map((player) => (
+                <option key={player.clientId} value={player.clientId}>
+                  {player.name}
+                  {player.connected ? "" : " (offline)"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.developerMenuField}>
+            Item
+            <select
+              onChange={(event) => {
+                if (isInventoryItemId(event.currentTarget.value)) {
+                  setItemId(event.currentTarget.value);
+                }
+              }}
+              value={itemId}
+            >
+              {Object.keys(INVENTORY_ITEMS).map((itemKey) => {
+                if (!isInventoryItemId(itemKey)) {
+                  return null;
+                }
+                return (
+                  <option key={itemKey} value={itemKey}>
+                    {INVENTORY_ITEMS[itemKey].name}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <label className={styles.developerMenuField}>
+            Amount
+            <input
+              max={maxQuantity}
+              min={1}
+              onChange={(event) => setQuantity(event.currentTarget.value)}
+              step={1}
+              type="number"
+              value={quantity}
+            />
+          </label>
+          <button
+            className={styles.developerMenuAction}
+            disabled={!canGiveItem}
+            ref={giveItemButtonRef}
+            type="submit"
+          >
+            Give item
+          </button>
+        </form>
       </section>
     </motion.div>
   );

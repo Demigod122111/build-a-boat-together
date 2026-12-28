@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "worker:dev": "wrangler dev",
+    "worker:dev": "wrangler dev --var DEV_TOOLS_ENABLED:true",
     "worker:deploy": "wrangler deploy",
     "worker:types": "wrangler types",
     "worker:check": "wrangler types && tsc -p worker/tsconfig.json"

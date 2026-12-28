@@ -71,6 +71,7 @@ import {
   CREW_OBJECTIVE_DEFINITIONS,
   EXHAUSTION_STAMINA_THRESHOLD,
   GAMEPLAY_CONFIG,
+  MIN_PLAYERS_TO_START,
   SURVIVAL_CONFIG,
   type CrewObjectiveId,
   getScavengeStaminaCost,
@@ -374,6 +375,9 @@ export default function IslandGame({
     startedAt: number;
   } | null>(null);
   const [worldEventClock, setWorldEventClock] = useState(0);
+  const [worldEventCollapsedKey, setWorldEventCollapsedKey] = useState<
+    string | null
+  >(null);
   const challengeResolverRef = useRef(onResolveScavengeChallenge);
   const resolvedChallengeIdRef = useRef<string | null>(null);
   const itemUseCooldownTimeoutRef = useRef<number | null>(null);
@@ -441,6 +445,9 @@ export default function IslandGame({
   const launchReadiness = game?.launchReadiness;
   const worldEvent = game?.worldEvent ?? null;
   const activeEventId = worldEvent?.id ?? null;
+  const activeEventKey = worldEvent
+    ? `${worldEvent.id}:${worldEvent.endsAt}`
+    : null;
   const hasLaunchVote = game?.launchVotes.includes(clientId) ?? false;
   const displayedEscapeChance =
     launchReadiness?.escapeChance ?? boatAssessment.escapeChance;
@@ -556,6 +563,18 @@ export default function IslandGame({
       window.clearInterval(timer);
     };
   }, [activeEventId]);
+
+  useEffect(() => {
+    if (!activeEventKey) {
+      return;
+    }
+
+    const timer = window.setTimeout(
+      () => setWorldEventCollapsedKey(activeEventKey),
+      5_000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [activeEventKey]);
 
   useEffect(() => {
     reducedMotionRef.current = reducedMotion;
@@ -1322,6 +1341,9 @@ export default function IslandGame({
     worldEvent && eventNow < worldEvent.endsAt
       ? worldEvent
       : null;
+  const activeWorldEventKey = activeWorldEvent
+    ? `${activeWorldEvent.id}:${activeWorldEvent.endsAt}`
+    : null;
   const activeWorldEventProgress =
     activeWorldEvent &&
     game?.worldEventProgress?.eventId === activeWorldEvent.id
@@ -1749,7 +1771,12 @@ export default function IslandGame({
               onClick={onRematch}
               type="button"
             >
-              {isHost ? "Sail a new island" : "Waiting for the host"}
+              {isHost
+                ? players.filter((player) => player.connected).length <
+                  MIN_PLAYERS_TO_START
+                  ? "Return to lobby"
+                  : "Sail a new island"
+                : "Waiting for the host"}
             </button>
             <button
               className={styles.endingLeave}
@@ -2734,35 +2761,55 @@ export default function IslandGame({
         </AnimatePresence>
       </header>
 
-      {activeWorldEvent && (
-        <aside
-          aria-label={`Island event: ${activeWorldEvent.title}`}
-          className={styles.worldEventBanner}
-          role="status"
-        >
-          <div className={styles.worldEventTopline}>
-            <span>ISLAND EVENT</span>
-            <time>
-              {Math.floor(worldEventSeconds / 60)}:
-              {String(worldEventSeconds % 60).padStart(2, "0")}
-            </time>
-          </div>
-          <strong>{activeWorldEvent.title}</strong>
-          <span>
-            {getIslandLocation(activeWorldEvent.locationId).name} · bonus{" "}
-            {INVENTORY_ITEMS[activeWorldEvent.bonusItemId].name}
-          </span>
-          <p>{activeWorldEvent.description}</p>
-          <p className={styles.worldEventTask}>
-            Scout {activeWorldEventProgress?.scoutedBy.length ? "✓" : "○"} ·
-            Supply {activeWorldEventProgress?.suppliedBy.length ? "✓" : "○"}{" "}
-            {INVENTORY_ITEMS[activeWorldEvent.supportItemId].name} ·{" "}
-            {activeWorldEventProgress?.completed
-              ? `crew bonus +${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}%`
-              : activeWorldEvent.taskDescription}
-          </p>
-        </aside>
-      )}
+      {activeWorldEvent &&
+        (worldEventCollapsedKey === activeWorldEventKey ? (
+          <button
+            aria-expanded={false}
+            aria-label={`Open island event: ${activeWorldEvent.title}`}
+            className={styles.worldEventCollapsed}
+            onClick={() => setWorldEventCollapsedKey(null)}
+            type="button"
+          >
+            <span aria-hidden="true">✦</span>
+          </button>
+        ) : (
+          <aside
+            aria-label={`Island event: ${activeWorldEvent.title}`}
+            aria-live="polite"
+            className={styles.worldEventBanner}
+          >
+            <button
+              aria-expanded={true}
+              aria-label="Collapse island event"
+              className={styles.worldEventCollapse}
+              onClick={() => setWorldEventCollapsedKey(activeWorldEventKey)}
+              type="button"
+            >
+              −
+            </button>
+            <div className={styles.worldEventTopline}>
+              <span>ISLAND EVENT</span>
+              <time>
+                {Math.floor(worldEventSeconds / 60)}:
+                {String(worldEventSeconds % 60).padStart(2, "0")}
+              </time>
+            </div>
+            <strong>{activeWorldEvent.title}</strong>
+            <span>
+              {getIslandLocation(activeWorldEvent.locationId).name} · bonus{" "}
+              {INVENTORY_ITEMS[activeWorldEvent.bonusItemId].name}
+            </span>
+            <p>{activeWorldEvent.description}</p>
+            <p className={styles.worldEventTask}>
+              Scout {activeWorldEventProgress?.scoutedBy.length ? "✓" : "○"} ·
+              Supply {activeWorldEventProgress?.suppliedBy.length ? "✓" : "○"}{" "}
+              {INVENTORY_ITEMS[activeWorldEvent.supportItemId].name} ·{" "}
+              {activeWorldEventProgress?.completed
+                ? `crew bonus +${GAMEPLAY_CONFIG.worldEvents.taskEscapeBonus}%`
+                : activeWorldEvent.taskDescription}
+            </p>
+          </aside>
+        ))}
 
       <div className={styles.inventoryDock}>
         <div className={styles.dockButtons}>
@@ -4324,10 +4371,12 @@ function drawIntroScene(
     const scale = Math.min((width * 0.92) / painting.width, (height * 0.92) / painting.height);
     const paintingWidth = painting.width * scale;
     const paintingHeight = painting.height * scale;
+    const paintingLeft = width * 0.76 - paintingWidth / 2;
+    const paintingTop = height * 0.57 - paintingHeight / 2;
     context.drawImage(
       painting,
-      width * 0.76 - paintingWidth / 2,
-      height * 0.57 - paintingHeight / 2,
+      paintingLeft,
+      paintingTop,
       paintingWidth,
       paintingHeight,
     );
@@ -4339,7 +4388,13 @@ function drawIntroScene(
       clamp(Math.min(width / 900, height / 620), 0.55, 1.1),
     );
     if (scene === 3) {
-      drawStrandedCrew(context, width * 0.6, height * 0.69, players, width);
+      drawStrandedCrew(
+        context,
+        paintingLeft + (MAP_WIDTH / 2) * scale,
+        paintingTop + (MAP_HEIGHT * 0.64) * scale,
+        players,
+        width,
+      );
     }
   } else {
     drawDistantIsland(context, width, height);
@@ -4530,8 +4585,13 @@ function drawStrandedCrew(
   players: RoomPlayer[],
   width: number,
 ): void {
-  const size = clamp(width * 0.055, 38, 60);
-  const gap = 9;
+  const gap = Math.min(9, width * 0.012);
+  const availableWidth = width * 0.84 - gap * Math.max(0, players.length - 1);
+  const size = clamp(
+    Math.min(width * 0.055, 60, availableWidth / Math.max(1, players.length)),
+    24,
+    60,
+  );
   const totalWidth = players.length * size + Math.max(0, players.length - 1) * gap;
   let crewX = x - totalWidth / 2 + size / 2;
   for (const player of players) {

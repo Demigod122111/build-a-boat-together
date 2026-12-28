@@ -2390,6 +2390,7 @@
 }
 
 .itemDetailsHeading>div {
+  flex: 1 1 0;
   min-width: 0;
 }
 
@@ -4245,6 +4246,10 @@
   .worldEventBanner {
     top: calc(max(16px, env(safe-area-inset-top)) + 174px);
   }
+
+  .worldEventCollapsed {
+    top: calc(max(16px, env(safe-area-inset-top)) + 174px);
+  }
 }
 
 @media (max-height: 520px) {
@@ -4375,7 +4380,16 @@
   }
 
   .inventoryPanel[data-tab="pack"] .itemDetails {
-    min-height: 0;
+    min-height: min-content;
+  }
+
+  .itemDetailsHeading {
+    align-items: flex-start;
+  }
+
+  .itemDetailsIcon {
+    width: 42px;
+    height: 42px;
   }
 
   .crewRoster {
@@ -4446,13 +4460,13 @@
 
 .worldEventBanner {
   position: absolute;
-  z-index: 4;
+  z-index: 1;
   top: calc(max(16px, env(safe-area-inset-top)) + 102px);
   left: 50%;
   display: grid;
   width: min(330px, calc(100vw - 32px));
   gap: 4px;
-  padding: 10px 12px;
+  padding: 10px 38px 10px 12px;
   border: 2px solid var(--game-ink);
   border-radius: 10px;
   background: var(--game-sun);
@@ -4460,6 +4474,53 @@
   color: var(--game-ink);
   pointer-events: none;
   transform: translateX(-50%);
+}
+
+.worldEventCollapse,
+.worldEventCollapsed {
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--game-ink);
+  background: var(--game-sun);
+  box-shadow: 2px 2px 0 var(--game-ink);
+  color: var(--game-ink);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 950;
+  pointer-events: auto;
+}
+
+.worldEventCollapse {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.worldEventCollapse:hover,
+.worldEventCollapsed:hover {
+  background: var(--game-mint);
+}
+
+.worldEventCollapse:focus-visible,
+.worldEventCollapsed:focus-visible {
+  outline: 3px solid var(--game-coral);
+  outline-offset: 3px;
+}
+
+.worldEventCollapsed {
+  position: absolute;
+  z-index: 1;
+  top: calc(max(16px, env(safe-area-inset-top)) + 102px);
+  right: max(16px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  font-size: 21px;
 }
 
 .worldEventTopline,
@@ -4982,6 +5043,10 @@
     width: min(290px, calc(100vw - 28px));
   }
 
+  .worldEventCollapsed {
+    top: calc(max(16px, env(safe-area-inset-top)) + 128px);
+  }
+
   .worldEventBanner>p:not(.worldEventTask) {
     display: none;
   }
@@ -5004,6 +5069,10 @@
     right: 12px;
     width: min(260px, calc(100vw - 24px));
     transform: none;
+  }
+
+  .worldEventCollapsed {
+    top: 8px;
   }
 
   .worldEventBanner>p:not(.worldEventTask) {

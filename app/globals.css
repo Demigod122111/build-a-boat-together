@@ -3,7 +3,7 @@
 :root {
   --background: #f7f4e8;
   --foreground: #183a36;
-  color-scheme: light;
+  color-scheme: only light;
   scrollbar-color: #2d9d96 #f7f4e8;
   scrollbar-width: thin;
 }

@@ -1,10 +1,14 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import {
   SITE_DESCRIPTION,
   SITE_URL,
   SOCIAL_PREVIEW_IMAGE,
 } from "@/lib/seo";
 import "./globals.css";
+
+export const viewport: Viewport = {
+  colorScheme: "only light",
+};
 
 export const metadata: Metadata = {
   metadataBase: SITE_URL,

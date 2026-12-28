@@ -1165,6 +1165,28 @@ export class Room extends DurableObject<Env> {
       return;
     }
 
+    if (
+      state.players.filter((player) => player.connected).length <
+      MIN_PLAYERS_TO_START
+    ) {
+      await this.ctx.storage.put("gameSession", {
+        ...session,
+        started: false,
+        phase: "lobby",
+        launchVotes: [],
+        launchResult: null,
+        activeChallenges: [],
+      } satisfies StoredGameSession);
+      await this.touchRoom();
+      await this.broadcastRoomState();
+      this.sendGameActionResult(
+        socket,
+        attachment,
+        "Not enough players remain for a new island. Your crew has returned to the lobby.",
+      );
+      return;
+    }
+
     const seed = generateNextSessionSeed(session.seed);
     const nextSession: NormalizedGameSession = {
       ...session,

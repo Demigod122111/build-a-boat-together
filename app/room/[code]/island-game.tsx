@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -282,6 +283,9 @@ export default function IslandGame({
   const howToPlayTriggerRef = useRef<HTMLButtonElement>(null);
   const chatTriggerRef = useRef<HTMLButtonElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatMessageListRef = useRef<HTMLDivElement>(null);
+  const chatScrollTopRef = useRef(0);
+  const chatWasOpenRef = useRef(false);
   const settingsSnapshot = useSyncExternalStore(
     subscribeToGameSettings,
     getGameSettingsSnapshot,
@@ -328,31 +332,30 @@ export default function IslandGame({
   const locationActionsOpen = openMenu === "location-actions";
   const settingsOpen = openMenu === "settings";
   const chatOpen = openMenu === "chat";
+  const activeScavengeChallenge = game?.activeChallenges?.find(
+    (challenge) => challenge.clientId === clientId,
+  );
+  const activeChallengeId = activeScavengeChallenge?.challengeId ?? null;
+  const activeChallengeExpiry = activeScavengeChallenge?.expiresAt ?? 0;
   const [mapTutorialOpen, setMapTutorialOpen] = useState(false);
   const [howToPlayOpen, setHowToPlayOpen] = useState(false);
   const [inventoryTab, setInventoryTab] = useState<"pack" | "recipes">("pack");
   const [chatDraft, setChatDraft] = useState("");
-  const [lastReadChatId, setLastReadChatId] = useState(
-    chatMessages[chatMessages.length - 1]?.id ?? null,
+  const [readChatMessageIds, setReadChatMessageIds] = useState<Set<string>>(
+    () => new Set(),
   );
   const lastNotifiedChatMessageIdRef = useRef(
     chatMessages[chatMessages.length - 1]?.id ?? null,
   );
   const chatNotificationPlayingRef = useRef(false);
   const lastScrolledChatIdRef = useRef<string | null>(null);
-  const lastReadChatIndex = lastReadChatId
-    ? chatMessages.findIndex(
-      (message) => message.id === lastReadChatId,
-    )
-    : -1;
-  const unreadChatMessages =
-    lastReadChatIndex >= 0
-      ? chatMessages.slice(lastReadChatIndex + 1)
-      : chatMessages;
   const unreadChatCount = chatOpen
     ? 0
-    : unreadChatMessages.filter((message) => message.clientId !== clientId)
-      .length;
+    : chatMessages.filter(
+        (message) =>
+          message.clientId !== clientId &&
+          !readChatMessageIds.has(message.id),
+      ).length;
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [selectedInventorySlot, setSelectedInventorySlot] = useState<number | null>(
     0,
@@ -360,9 +363,67 @@ export default function IslandGame({
   const [moveSourceSlot, setMoveSourceSlot] = useState<number | null>(null);
   const [cooldownClock, setCooldownClock] = useState(0);
   const [challengeClock, setChallengeClock] = useState(0);
+  const [challengeAnimation, setChallengeAnimation] = useState<{
+    challengeId: string;
+    startedAt: number;
+  } | null>(null);
   const [worldEventClock, setWorldEventClock] = useState(0);
   const challengeResolverRef = useRef(onResolveScavengeChallenge);
   const resolvedChallengeIdRef = useRef<string | null>(null);
+  const resolveScavengeChallenge = useCallback((challengeId: string | null) => {
+    if (
+      !challengeId ||
+      resolvedChallengeIdRef.current === challengeId
+    ) {
+      return;
+    }
+    resolvedChallengeIdRef.current = challengeId;
+    challengeResolverRef.current(challengeId);
+  }, []);
+
+  const markVisibleChatMessagesAsRead = useCallback(() => {
+    const messageList = chatMessageListRef.current;
+    if (!messageList) {
+      return;
+    }
+
+    const listBounds = messageList.getBoundingClientRect();
+    const visibleMessageIds = new Set<string>();
+    for (const element of messageList.querySelectorAll<HTMLElement>(
+      "[data-chat-message-id]",
+    )) {
+      const bounds = element.getBoundingClientRect();
+      if (bounds.bottom > listBounds.top && bounds.top < listBounds.bottom) {
+        const messageId = element.dataset.chatMessageId;
+        if (messageId) {
+          visibleMessageIds.add(messageId);
+        }
+      }
+    }
+    if (visibleMessageIds.size === 0) {
+      return;
+    }
+
+    const activeMessageIds = new Set(chatMessages.map((message) => message.id));
+    setReadChatMessageIds((current) => {
+      const next = new Set<string>();
+      let changed = false;
+      for (const messageId of current) {
+        if (activeMessageIds.has(messageId)) {
+          next.add(messageId);
+        } else {
+          changed = true;
+        }
+      }
+      for (const messageId of visibleMessageIds) {
+        if (!next.has(messageId)) {
+          next.add(messageId);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [chatMessages]);
   const prefersReducedMotion = useReducedMotion();
   const reducedMotion =
     settings.motion === "reduced" ||
@@ -371,12 +432,7 @@ export default function IslandGame({
   const currentBoat = boat ?? createInitialBoatState();
   const boatAssessment = calculateBoatAssessment(currentBoat);
   const launchReadiness = game?.launchReadiness;
-  const activeScavengeChallenge = game?.activeChallenges?.find(
-    (challenge) => challenge.clientId === clientId,
-  );
   const worldEvent = game?.worldEvent ?? null;
-  const activeChallengeId = activeScavengeChallenge?.challengeId ?? null;
-  const activeChallengeExpiry = activeScavengeChallenge?.expiresAt ?? 0;
   const activeEventId = worldEvent?.id ?? null;
   const hasLaunchVote = game?.launchVotes.includes(clientId) ?? false;
   const displayedEscapeChance =
@@ -405,9 +461,65 @@ export default function IslandGame({
     }
 
     resolvedChallengeIdRef.current = null;
+    const startAnimation = window.setTimeout(() => {
+      const startedAt = Date.now();
+      setChallengeAnimation({ challengeId: activeChallengeId, startedAt });
+      setChallengeClock(startedAt);
+    }, 0);
     const timer = window.setInterval(() => setChallengeClock(Date.now()), 30);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(startAnimation);
+      window.clearInterval(timer);
+    };
   }, [activeChallengeId]);
+
+  useEffect(() => {
+    if (
+      !activeChallengeId ||
+      openMenu !== null ||
+      howToPlayOpen ||
+      mapTutorialOpen ||
+      confirmLeave
+    ) {
+      return;
+    }
+
+    function handleScavengeSpace(event: KeyboardEvent): void {
+      if (event.code !== "Space" || event.repeat) {
+        return;
+      }
+
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        if (
+          target.isContentEditable ||
+          target.closest("input, textarea, select, [role='textbox']")
+        ) {
+          return;
+        }
+        const interactive = target.closest("button, a, [role='button']");
+        if (
+          interactive &&
+          !target.closest(`button.${styles.scavengeGrabButton}`)
+        ) {
+          return;
+        }
+      }
+
+      event.preventDefault();
+      resolveScavengeChallenge(activeChallengeId);
+    }
+
+    window.addEventListener("keydown", handleScavengeSpace);
+    return () => window.removeEventListener("keydown", handleScavengeSpace);
+  }, [
+    activeChallengeId,
+    confirmLeave,
+    howToPlayOpen,
+    mapTutorialOpen,
+    openMenu,
+    resolveScavengeChallenge,
+  ]);
 
   useEffect(() => {
     if (
@@ -437,6 +549,21 @@ export default function IslandGame({
     reducedMotionRef.current = reducedMotion;
   }, [reducedMotion]);
 
+  useLayoutEffect(() => {
+    if (!chatOpen) {
+      chatWasOpenRef.current = false;
+      return;
+    }
+
+    if (!chatWasOpenRef.current) {
+      const messageList = chatMessageListRef.current;
+      if (messageList) {
+        messageList.scrollTop = chatScrollTopRef.current;
+      }
+      chatWasOpenRef.current = true;
+    }
+  }, [chatOpen]);
+
   useEffect(() => {
     if (!chatOpen) {
       return;
@@ -452,7 +579,16 @@ export default function IslandGame({
       });
       lastScrolledChatIdRef.current = newestMessageId;
     }
-  }, [chatMessages, chatOpen, reducedMotion]);
+    const readFrame = window.requestAnimationFrame(
+      markVisibleChatMessagesAsRead,
+    );
+    return () => window.cancelAnimationFrame(readFrame);
+  }, [
+    chatMessages,
+    chatOpen,
+    markVisibleChatMessagesAsRead,
+    reducedMotion,
+  ]);
 
   useEffect(() => {
     const newestMessage = chatMessages[chatMessages.length - 1];
@@ -1020,17 +1156,6 @@ export default function IslandGame({
     );
   }
 
-  function resolveActiveScavengeChallenge(): void {
-    if (
-      !activeChallengeId ||
-      resolvedChallengeIdRef.current === activeChallengeId
-    ) {
-      return;
-    }
-    resolvedChallengeIdRef.current = activeChallengeId;
-    onResolveScavengeChallenge(activeChallengeId);
-  }
-
   function beginInventoryMove(): void {
     if (
       selectedInventorySlot !== null &&
@@ -1076,14 +1201,14 @@ export default function IslandGame({
     (selectedStack && crewProject
       ? crewProject.contributions[selectedStack.itemId] ?? 0
       : 0);
-  const challengeNow =
-    challengeClock || activeScavengeChallenge?.startedAt || 0;
-  const challengeElapsed = activeScavengeChallenge
-    ? Math.max(
-        0,
-        challengeNow - activeScavengeChallenge.startedAt,
-      )
-    : 0;
+  const challengeElapsed =
+    activeScavengeChallenge &&
+    challengeAnimation?.challengeId === activeChallengeId
+      ? Math.max(
+          0,
+          challengeClock - challengeAnimation.startedAt,
+        )
+      : 0;
   const challengeLoopIndex = Math.floor(
     challengeElapsed / GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs,
   );
@@ -1092,12 +1217,16 @@ export default function IslandGame({
   const challengeLoopTargetAt =
     activeScavengeChallenge &&
     challengeLoopIndex < GAMEPLAY_CONFIG.scavenging.challengeLoopCount
-      ? activeScavengeChallenge.targetAt +
+      ? activeScavengeChallenge.targetAt -
+        activeScavengeChallenge.startedAt +
         challengeLoopIndex *
           GAMEPLAY_CONFIG.scavenging.challengeLoopDurationMs
-      : activeScavengeChallenge?.targetAt ?? 0;
+      : activeScavengeChallenge
+        ? activeScavengeChallenge.targetAt -
+          activeScavengeChallenge.startedAt
+        : 0;
   const challengeTimingDifference = Math.abs(
-    challengeNow - challengeLoopTargetAt,
+    challengeElapsed - challengeLoopTargetAt,
   );
   const challengePosition =
     activeScavengeChallenge &&
@@ -1857,9 +1986,9 @@ export default function IslandGame({
               }
               className={styles.chatToggle}
               onClick={() => {
-                setLastReadChatId(
-                  chatMessages[chatMessages.length - 1]?.id ?? null,
-                );
+                if (chatOpen) {
+                  markVisibleChatMessagesAsRead();
+                }
                 setOpenMenu((current) =>
                   current === "chat" ? null : "chat",
                 );
@@ -2060,26 +2189,28 @@ export default function IslandGame({
                         </span>
                         {canTargetPlayer && (
                           <div className={styles.crewModeration}>
-                            <button
-                              aria-label={
-                                alreadyVoted
-                                  ? `Vote recorded against ${player.name}`
-                                  : `Vote to kick ${player.name}`
-                              }
-                              className={styles.crewVoteButton}
-                              disabled={alreadyVoted}
-                              onClick={() =>
-                                onModeratePlayer({
-                                  type: "vote_kick",
-                                  targetClientId: player.clientId,
-                                })
-                              }
-                              type="button"
-                            >
-                              {vote
-                                ? `${alreadyVoted ? "VOTED" : "VOTE KICK"} ${vote.voterClientIds.length}/${vote.requiredVotes}`
-                                : "VOTE KICK"}
-                            </button>
+                            {player.clientId !== hostClientId && (
+                              <button
+                                aria-label={
+                                  alreadyVoted
+                                    ? `Vote recorded against ${player.name}`
+                                    : `Vote to kick ${player.name}`
+                                }
+                                className={styles.crewVoteButton}
+                                disabled={alreadyVoted}
+                                onClick={() =>
+                                  onModeratePlayer({
+                                    type: "vote_kick",
+                                    targetClientId: player.clientId,
+                                  })
+                                }
+                                type="button"
+                              >
+                                {vote
+                                  ? `${alreadyVoted ? "VOTED" : "VOTE KICK"} ${vote.voterClientIds.length}/${vote.requiredVotes}`
+                                  : "VOTE KICK"}
+                              </button>
+                            )}
                             {isHost && (
                               <>
                                 <button
@@ -2180,9 +2311,7 @@ export default function IslandGame({
                   aria-label="Close crew chat"
                   className={styles.chatClose}
                   onClick={() => {
-                    setLastReadChatId(
-                      chatMessages[chatMessages.length - 1]?.id ?? null,
-                    );
+                    markVisibleChatMessagesAsRead();
                     setOpenMenu(null);
                     chatTriggerRef.current?.focus();
                   }}
@@ -2249,6 +2378,11 @@ export default function IslandGame({
                 aria-live="polite"
                 aria-relevant="additions text"
                 className={styles.chatMessageList}
+                onScroll={(event) => {
+                  chatScrollTopRef.current = event.currentTarget.scrollTop;
+                  markVisibleChatMessagesAsRead();
+                }}
+                ref={chatMessageListRef}
                 role="log"
               >
                 {chatMessages.length === 0 ? (
@@ -2261,6 +2395,7 @@ export default function IslandGame({
                     return (
                       <article
                         className={styles.chatMessage}
+                        data-chat-message-id={message.id}
                         data-own={message.clientId === clientId}
                         key={message.id}
                       >
@@ -3568,7 +3703,7 @@ export default function IslandGame({
               </div>
               <button
                 className={styles.scavengeGrabButton}
-                onClick={resolveActiveScavengeChallenge}
+                onClick={() => resolveScavengeChallenge(activeChallengeId)}
                 type="button"
               >
                 {challengePerfectInWindow

@@ -31,9 +31,9 @@ export const GAMEPLAY_CONFIG = {
         challengeLoopCount: 3,
         challengeTargetMinOffsetMs: 700,
         challengeTargetRangeMs: 1_600,
-        challengeWindowMs: 900,
-        challengeBonusWindowMs: 260,
-        challengePerfectWindowMs: 100,
+        challengeWindowMs: 1_400,
+        challengeBonusWindowMs: 600,
+        challengePerfectWindowMs: 200,
         challengeStaminaCostPercent: {
             miss: 100,
             normal: 80,

@@ -2763,6 +2763,14 @@ export class Room extends DurableObject<Env> {
       );
       return;
     }
+    if (target.clientId === state.hostClientId) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "The room host cannot be removed by a vote.",
+      );
+      return;
+    }
 
     const eligibleVoterClientIds = state.players
       .filter(
@@ -3471,6 +3479,7 @@ export class Room extends DurableObject<Env> {
         messages.push(`${player.name} has recovered and is back on their feet.`);
         return {
           ...player,
+          locationId,
           health: SURVIVAL_CONFIG.respawnHealth,
           stamina: SURVIVAL_CONFIG.maxStamina,
           nextHealthLossAt: null,

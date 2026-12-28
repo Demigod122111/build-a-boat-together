@@ -863,26 +863,28 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
                           )}
                           {canTargetPlayer && (
                             <div className={styles.playerModeration}>
-                              <button
-                                aria-label={
-                                  alreadyVoted
-                                    ? `Vote recorded against ${player.name}`
-                                    : `Vote to kick ${player.name}`
-                                }
-                                className={styles.voteKickButton}
-                                disabled={alreadyVoted}
-                                onClick={() =>
-                                  moderatePlayer({
-                                    type: "vote_kick",
-                                    targetClientId: player.clientId,
-                                  })
-                                }
-                                type="button"
-                              >
-                                {vote
-                                  ? `${alreadyVoted ? "VOTED" : "VOTE KICK"} ${vote.voterClientIds.length}/${vote.requiredVotes}`
-                                  : "VOTE KICK"}
-                              </button>
+                              {player.clientId !== roomState.hostClientId && (
+                                <button
+                                  aria-label={
+                                    alreadyVoted
+                                      ? `Vote recorded against ${player.name}`
+                                      : `Vote to kick ${player.name}`
+                                  }
+                                  className={styles.voteKickButton}
+                                  disabled={alreadyVoted}
+                                  onClick={() =>
+                                    moderatePlayer({
+                                      type: "vote_kick",
+                                      targetClientId: player.clientId,
+                                    })
+                                  }
+                                  type="button"
+                                >
+                                  {vote
+                                    ? `${alreadyVoted ? "VOTED" : "VOTE KICK"} ${vote.voterClientIds.length}/${vote.requiredVotes}`
+                                    : "VOTE KICK"}
+                                </button>
+                              )}
                               {isHost && (
                                 <>
                                   <button

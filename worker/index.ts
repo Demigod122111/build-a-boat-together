@@ -1,7 +1,83 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  DEFAULT_PLAYER_NAME,
+  DEFAULT_PLAYER_AVATAR,
+  DEFAULT_PLAYER_SKIN_TONE,
+  ACTION_COOLDOWN_DURATIONS_MS,
+  isGameProgress,
+  isLaunchResult,
+  isChatMessage,
+  MAX_CHAT_HISTORY_MESSAGES,
+  MAX_CHAT_MESSAGE_LENGTH,
+  isPlayerAvatar,
+  isPlayerProfile,
+  isPlayerSkinTone,
+  isRoomResumeToken,
+  normalizePlayerName,
+  type CooldownAction,
+  type PlayerActionCooldowns,
+  type PlayerProfile,
+  type RoomPlayer,
+  type GamePhase,
+  type GameProgress,
+  type ChatMessage,
+  type LaunchResult,
+  type RoomState,
+  type VoteKickState,
+} from "../lib/room-profile";
+import {
+  BOAT_COMPONENT_RECIPES,
+  BOAT_COMPONENT_CATEGORIES,
+  calculateBoatAssessment,
+  createInitialBoatState,
+  isBoatComponentCategory,
+  isBoatComponentRecipeId,
+  isBoatState,
+  refundBoatComponentMaterials,
+  type BoatComponentCategory,
+  type BoatComponentRecipeId,
+  type BoatState,
+} from "../lib/boat";
+import {
+  INVENTORY_ITEMS,
+  INVENTORY_RECIPES,
+  MAX_DEATH_LOCATION_DROPS,
+  MAX_LOCATION_DROPS,
+  INVENTORY_SLOT_COUNT,
+  addInventoryItems,
+  countInventoryItem,
+  consumeInventoryItems,
+  isInventoryRecipeId,
+  isLocationItemDrop,
+  createInitialPlayerInventory,
+  createStartingPlayerInventory,
+  isPlayerInventory,
+  moveInventorySlots,
+  removeInventorySlotQuantity,
+  type InventoryStateMessage,
+  type InventoryItemId,
+  type PlayerInventory,
+  type InventoryRecipeId,
+  type LocationItemDrop,
+} from "../lib/inventory";
+import {
+  MAX_PLAYERS_PER_ROOM,
+  MIN_PLAYERS_TO_START,
+  SURVIVAL_CONFIG,
+  isSurvivalFood,
+} from "../lib/room-config";
+import {
+  areIslandLocationsAdjacent,
+  DEFAULT_ISLAND_LOCATION_ID,
+  getIslandLocation,
+  isIslandLocationId,
+  type IslandLocationId,
+} from "../lib/island-locations";
 
 interface Env {
   ROOMS: DurableObjectNamespace<Room>;
+  ROOM_CREATE_LIMITER: RateLimit;
+  ROOM_JOIN_LIMITER: RateLimit;
 }
 
 interface ClientMessage {
@@ -12,41 +88,210 @@ interface ClientMessage {
 interface ConnectionAttachment {
   clientId: string;
   roomId: string;
+  resumeToken?: string;
+  name?: string;
+  avatar?: string;
+  skinTone?: string;
 }
 
-const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+interface IncomingPlayerProfile {
+  name: string;
+  avatar: string;
+  skinTone?: string;
+}
+
+interface RoomStatus {
+  roomCode: string;
+  playerCount: number;
+  maxPlayers: number;
+  started: boolean;
+  canReconnect: boolean;
+  banned: boolean;
+}
+
+interface StoredGameSession {
+  started: boolean;
+  players: StoredGamePlayer[];
+  phase?: GamePhase;
+  seed?: number;
+  rngState?: number;
+  progress?: GameProgress;
+  launchVotes?: string[];
+  launchResult?: LaunchResult | null;
+}
+
+interface NormalizedGameSession extends Omit<StoredGameSession, "players"> {
+  players: NormalizedGamePlayer[];
+  phase: GamePhase;
+  seed: number;
+  rngState: number;
+  progress: GameProgress;
+  launchVotes: string[];
+  launchResult: LaunchResult | null;
+}
+
+interface StoredGamePlayer extends PlayerProfile {
+  clientId: string;
+  resumeToken?: string;
+  locationId?: IslandLocationId;
+  health?: number;
+  stamina?: number;
+  nextHealthLossAt?: number | null;
+  respawnAt?: number | null;
+}
+
+interface NormalizedGamePlayer extends StoredGamePlayer {
+  health: number;
+  stamina: number;
+  nextHealthLossAt: number | null;
+  respawnAt: number | null;
+}
+
+interface StoredVoteKick {
+  eligibleVoterClientIds: string[];
+  voterClientIds: string[];
+}
+
+const ROOM_CODE_PATTERN = /^[A-Z0-9]{6}$/;
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const ROOM_CODE_LENGTH = 6;
+const ROOM_IDLE_TTL_MS = 60 * 60 * 1000;
 const MAX_MESSAGE_BYTES = 16 * 1024;
+const LOCATION_DROPS_STORAGE_KEY = "locationDrops";
+const BOAT_STORAGE_KEY = "boatState";
+const CHAT_STORAGE_KEY = "chatMessages";
+const CHAT_RATE_LIMIT = 5;
+const CHAT_RATE_WINDOW_MS = 10_000;
+const VOTE_KICKS_STORAGE_KEY = "voteKickVotes";
+const ROOM_BANS_STORAGE_KEY = "roomBans";
+const MAX_ROOM_BANS = 100;
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, X-Room-Resume-Token",
+  "Access-Control-Max-Age": "86400",
+};
 
 const worker = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
     if (url.pathname === "/health" && request.method === "GET") {
-      return Response.json({ status: "ok" });
+      return jsonResponse({ status: "ok" });
     }
 
-    const match = /^\/rooms\/([A-Za-z0-9_-]{1,64})$/.exec(url.pathname);
-    if (!match) {
-      return Response.json({ error: "Not found" }, { status: 404 });
-    }
+    if (url.pathname === "/api/rooms" && request.method === "POST") {
+      const { success } = await env.ROOM_CREATE_LIMITER.limit({
+        key: getRateLimitKey(request),
+      });
+      if (!success) {
+        return jsonResponse(
+          { error: "Too many rooms created. Try again in a minute." },
+          429,
+          { "Retry-After": "60" },
+        );
+      }
 
-    if (request.method !== "GET") {
-      return Response.json({ error: "Method not allowed" }, { status: 405 });
-    }
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const roomCode = generateRoomCode();
+        const room = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+        const response = await room.fetch(
+          new Request(`https://room/internal/rooms/${roomCode}/create`, {
+            method: "POST",
+          }),
+        );
 
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return Response.json(
-        { error: "This endpoint requires a WebSocket upgrade" },
-        { status: 426 },
+        if (response.status === 409) {
+          continue;
+        }
+
+        if (response.status !== 201) {
+          return jsonResponse(
+            { error: "The room could not be created. Try again." },
+            503,
+          );
+        }
+
+        return jsonResponse({ roomCode }, 201);
+      }
+
+      return jsonResponse(
+        { error: "A unique room code could not be generated. Try again." },
+        503,
       );
     }
 
-    const roomId = match[1];
-    if (!roomId) {
-      return Response.json({ error: "Invalid room ID" }, { status: 400 });
+    const statusMatch = /^\/api\/rooms\/([A-Za-z0-9]{6})$/.exec(url.pathname);
+    if (statusMatch) {
+      if (request.method !== "GET") {
+        return jsonResponse({ error: "Method not allowed" }, 405);
+      }
+
+      const { success } = await env.ROOM_JOIN_LIMITER.limit({
+        key: getRateLimitKey(request),
+      });
+      if (!success) {
+        return jsonResponse(
+          { error: "Too many join attempts. Try again in a minute." },
+          429,
+          { "Retry-After": "60" },
+        );
+      }
+
+      const roomCode = statusMatch[1]?.toUpperCase();
+      if (!roomCode) {
+        return jsonResponse({ error: "Invalid room code" }, 400);
+      }
+
+      const room = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
+      const response = await room.fetch(
+        new Request(`https://room/internal/rooms/${roomCode}/status`, {
+          headers: {
+            "X-Room-Resume-Token":
+              request.headers.get("X-Room-Resume-Token") ?? "",
+          },
+        }),
+      );
+      return withCors(response);
     }
 
-    const room = env.ROOMS.get(env.ROOMS.idFromName(roomId));
+    const match = /^\/rooms\/([A-Za-z0-9]{6})$/.exec(url.pathname);
+    if (!match) {
+      return jsonResponse({ error: "Not found" }, 404);
+    }
+
+    if (request.method !== "GET") {
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return jsonResponse(
+        { error: "This endpoint requires a WebSocket upgrade" },
+        426,
+      );
+    }
+
+    const roomCode = match[1]?.toUpperCase();
+    if (!roomCode) {
+      return jsonResponse({ error: "Invalid room code" }, 400);
+    }
+
+    const { success } = await env.ROOM_JOIN_LIMITER.limit({
+      key: getRateLimitKey(request),
+    });
+    if (!success) {
+      return jsonResponse(
+        { error: "Too many join attempts. Try again in a minute." },
+        429,
+        { "Retry-After": "60" },
+      );
+    }
+
+    const room = env.ROOMS.get(env.ROOMS.idFromName(roomCode));
     return room.fetch(request);
   },
 };
@@ -54,10 +299,31 @@ const worker = {
 export default worker;
 
 export class Room extends DurableObject<Env> {
+  private webSocketMessageQueue: Promise<void> = Promise.resolve();
+
   async fetch(request: Request): Promise<Response> {
-    const roomId = new URL(request.url).pathname.split("/")[2];
-    if (!roomId || !ROOM_ID_PATTERN.test(roomId)) {
-      return Response.json({ error: "Invalid room ID" }, { status: 400 });
+    const url = new URL(request.url);
+    const createMatch = /^\/internal\/rooms\/([A-Z0-9]{6})\/create$/.exec(
+      url.pathname,
+    );
+    if (createMatch && request.method === "POST") {
+      return this.createRoom(createMatch[1] ?? "");
+    }
+
+    const statusMatch = /^\/internal\/rooms\/([A-Z0-9]{6})\/status$/.exec(
+      url.pathname,
+    );
+    if (statusMatch && request.method === "GET") {
+      return this.getRoomStatus(
+        statusMatch[1] ?? "",
+        request.headers.get("X-Room-Resume-Token"),
+      );
+    }
+
+    const roomMatch = /^\/rooms\/([A-Z0-9]{6})$/.exec(url.pathname);
+    const roomCode = roomMatch?.[1];
+    if (!roomCode) {
+      return Response.json({ error: "Not found" }, { status: 404 });
     }
 
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -67,18 +333,139 @@ export class Room extends DurableObject<Env> {
       );
     }
 
+    if (!(await this.isRoomActive())) {
+      return Response.json(
+        { error: "Room not found or expired" },
+        { status: 404 },
+      );
+    }
+
+    const profile = getConnectionProfile(url);
+    if (!profile) {
+      return Response.json(
+        { error: "Enter a valid player name, character, and skin tone." },
+        { status: 400 },
+      );
+    }
+
+    const resumeToken = url.searchParams.get("resumeToken");
+    if (
+      isRoomResumeToken(resumeToken) &&
+      (await this.isResumeTokenBanned(resumeToken))
+    ) {
+      return Response.json(
+        { error: "You are banned from this room." },
+        { status: 403 },
+      );
+    }
+
+    let session = await this.getGameSession();
+    let startedPlayer = isRoomResumeToken(resumeToken)
+      ? session.players.find((player) => player.resumeToken === resumeToken)
+      : undefined;
+    let isStartedPlayer = session.started && startedPlayer !== undefined;
+    if (session.started && !isStartedPlayer) {
+      return Response.json(
+        {
+          error:
+            "This crew has already started. Rejoin from the browser that joined before the game began.",
+        },
+        { status: 409 },
+      );
+    }
+
+    let existingSocket = isRoomResumeToken(resumeToken)
+      ? this.getSocketForResumeToken(resumeToken)
+      : null;
+    if (
+      this.getPlayerCount() >= MAX_PLAYERS_PER_ROOM &&
+      !existingSocket &&
+      !isStartedPlayer
+    ) {
+      return Response.json({ error: "Room is full" }, { status: 409 });
+    }
+
+    await this.touchRoom();
+    session = await this.getGameSession();
+    startedPlayer = isRoomResumeToken(resumeToken)
+      ? session.players.find((player) => player.resumeToken === resumeToken)
+      : undefined;
+    isStartedPlayer = session.started && startedPlayer !== undefined;
+    if (session.started && !isStartedPlayer) {
+      return Response.json(
+        {
+          error:
+            "This crew has already started. Rejoin from the browser that joined before the game began.",
+        },
+        { status: 409 },
+      );
+    }
+
+    existingSocket = isRoomResumeToken(resumeToken)
+      ? this.getSocketForResumeToken(resumeToken)
+      : null;
+    if (
+      this.getPlayerCount() >= MAX_PLAYERS_PER_ROOM &&
+      !existingSocket &&
+      !isStartedPlayer
+    ) {
+      return Response.json({ error: "Room is full" }, { status: 409 });
+    }
+
+    existingSocket?.close(1000, "Player reconnected");
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    const clientId = crypto.randomUUID();
+    const clientId =
+      session.started && isStartedPlayer && startedPlayer
+        ? startedPlayer.clientId
+        : crypto.randomUUID();
 
-    server.serializeAttachment({ clientId, roomId } satisfies ConnectionAttachment);
+    server.serializeAttachment({
+      clientId,
+      roomId: roomCode,
+      ...(isRoomResumeToken(resumeToken) ? { resumeToken } : {}),
+      ...profile,
+    } satisfies ConnectionAttachment);
     this.ctx.acceptWebSocket(server);
-    server.send(JSON.stringify({ type: "ready", roomId, clientId }));
+    const state = await this.getRoomState();
+    const playerLocationId =
+      state.players.find((player) => player.clientId === clientId)?.locationId ??
+      DEFAULT_ISLAND_LOCATION_ID;
+    server.send(
+      JSON.stringify({
+        type: "ready",
+        roomId: roomCode,
+        clientId,
+        playerCount: this.getPlayerCount(),
+        ...state,
+        actionCooldowns: await this.getActionCooldowns(
+          clientId,
+          playerLocationId,
+        ),
+      }),
+    );
+    await this.broadcastRoomState(server);
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
+  async webSocketMessage(
+    socket: WebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
+    const operation = this.webSocketMessageQueue.then(() =>
+      this.processWebSocketMessage(socket, message),
+    );
+    this.webSocketMessageQueue = operation.catch((error: unknown) => {
+      console.error("Room WebSocket message processing failed.", error);
+    });
+    await operation;
+  }
+
+  private async processWebSocketMessage(
+    socket: WebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
     if (typeof message !== "string") {
       socket.close(1003, "Text messages are required");
       return;
@@ -108,6 +495,232 @@ export class Room extends DurableObject<Env> {
       return;
     }
 
+    if (isStartCommand(payload.data)) {
+      await this.startGame(socket, attachment);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "launch_vote")) {
+      if (!isLaunchVoteCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Confirm the crew's launch vote.");
+        return;
+      }
+      await this.toggleLaunchVote(socket, attachment);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "rematch")) {
+      if (!isRematchCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Start a valid rematch.");
+        return;
+      }
+      await this.startRematch(socket, attachment);
+      return;
+    }
+
+    if (isProfileCommand(payload.data)) {
+      await this.updateProfile(socket, attachment, payload.data.profile);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "travel")) {
+      await this.touchRoom();
+      if (!isTravelCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid island location.");
+        return;
+      }
+      await this.travelPlayer(socket, attachment, payload.data.locationId);
+      return;
+    }
+
+    if (isInventoryRequest(payload.data)) {
+      await this.touchRoom();
+      await this.sendPlayerInventory(socket, attachment);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "inventory_move")) {
+      await this.touchRoom();
+      if (!isInventoryMoveCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose two valid inventory slots.");
+        return;
+      }
+      await this.movePlayerInventory(socket, attachment, payload.data);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "inventory_drop")) {
+      await this.touchRoom();
+      if (!isInventoryDropCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid item and quantity to drop.");
+        return;
+      }
+      await this.dropPlayerInventoryItem(socket, attachment, payload.data);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "inventory_consume")) {
+      await this.touchRoom();
+      if (!isInventoryConsumeCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid food item to eat.");
+        return;
+      }
+      await this.consumeInventoryFood(
+        socket,
+        attachment,
+        payload.data.slotIndex,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "location_pickup")) {
+      await this.touchRoom();
+      if (!isLocationPickupCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid item to pick up.");
+        return;
+      }
+      await this.pickUpLocationItem(socket, attachment, payload.data.dropId);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "location_search")) {
+      await this.touchRoom();
+      await this.searchLocation(socket, attachment);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "location_fish")) {
+      await this.touchRoom();
+      await this.fishAtLocation(socket, attachment);
+      return;
+    }
+
+    if (hasMessageType(payload.data, "inventory_craft")) {
+      await this.touchRoom();
+      if (!isInventoryCraftCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid recipe to craft.");
+        return;
+      }
+      await this.craftInventoryRecipe(
+        socket,
+        attachment,
+        payload.data.recipeId,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "boat_install")) {
+      await this.touchRoom();
+      if (!isBoatInstallCommand(payload.data)) {
+        this.sendRoomError(
+          socket,
+          attachment,
+          "Choose a valid boat component to install.",
+        );
+        return;
+      }
+      await this.installBoatComponent(
+        socket,
+        attachment,
+        payload.data.recipeId,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "boat_remove")) {
+      await this.touchRoom();
+      if (!isBoatRemoveCommand(payload.data)) {
+        this.sendRoomError(
+          socket,
+          attachment,
+          "Choose an installed boat component to remove.",
+        );
+        return;
+      }
+      await this.removeBoatComponent(
+        socket,
+        attachment,
+        payload.data.category,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "chat_send")) {
+      await this.touchRoom();
+      if (!isChatSendCommand(payload.data)) {
+        this.sendRoomError(
+          socket,
+          attachment,
+          `Chat messages must be ${MAX_CHAT_MESSAGE_LENGTH} characters or fewer.`,
+        );
+        return;
+      }
+      await this.sendChatMessage(
+        socket,
+        attachment,
+        payload.data.message,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "vote_kick")) {
+      await this.touchRoom();
+      if (!isVoteKickCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid crew member to vote against.");
+        return;
+      }
+      await this.voteKick(
+        socket,
+        attachment,
+        payload.data.targetClientId,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "host_kick")) {
+      await this.touchRoom();
+      if (!isHostKickCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid crew member to remove.");
+        return;
+      }
+      await this.hostRemovePlayer(
+        socket,
+        attachment,
+        payload.data.targetClientId,
+        false,
+      );
+      return;
+    }
+
+    if (hasMessageType(payload.data, "host_ban")) {
+      await this.touchRoom();
+      if (!isHostBanCommand(payload.data)) {
+        this.sendRoomError(socket, attachment, "Choose a valid crew member to ban.");
+        return;
+      }
+      await this.hostRemovePlayer(
+        socket,
+        attachment,
+        payload.data.targetClientId,
+        true,
+      );
+      return;
+    }
+
+    if (
+      hasMessageType(payload.data, "inventory_state") ||
+      hasMessageType(payload.data, "room_error") ||
+      hasMessageType(payload.data, "game_action_result")
+    ) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "That message type is reserved by the room service.",
+      );
+      return;
+    }
+
+    await this.touchRoom();
     const outgoing = JSON.stringify({
       type: "message",
       roomId: attachment.roomId,
@@ -122,11 +735,11 @@ export class Room extends DurableObject<Env> {
     }
   }
 
-  webSocketClose(
+  async webSocketClose(
     socket: WebSocket,
     code: number,
     reason: string,
-  ): void {
+  ): Promise<void> {
     if (
       code >= 1000 &&
       code < 5000 &&
@@ -136,10 +749,2298 @@ export class Room extends DurableObject<Env> {
     } else {
       socket.close();
     }
+
+    await this.touchRoom();
+    await this.broadcastRoomState(socket);
   }
 
   webSocketError(socket: WebSocket): void {
     socket.close(1011, "WebSocket error");
+  }
+
+  async alarm(): Promise<void> {
+    let expiresAt = await this.ctx.storage.get<number>("expiresAt");
+    if (expiresAt === undefined) {
+      return;
+    }
+
+    const now = Date.now();
+    if (expiresAt <= now) {
+      if (this.getPlayerCount() === 0) {
+        await this.ctx.storage.deleteAll();
+        await this.ctx.storage.deleteAlarm();
+        return;
+      }
+      expiresAt = now + ROOM_IDLE_TTL_MS;
+      await this.ctx.storage.put("expiresAt", expiresAt);
+    }
+
+    await this.processSurvivalDeadlines(now);
+    await this.scheduleNextAlarm(expiresAt);
+  }
+
+  private async createRoom(roomCode: string): Promise<Response> {
+    if (!ROOM_CODE_PATTERN.test(roomCode)) {
+      return Response.json({ error: "Invalid room code" }, { status: 400 });
+    }
+
+    if (await this.isRoomActive()) {
+      return Response.json({ error: "Room code already exists" }, { status: 409 });
+    }
+
+    await this.ctx.storage.deleteAll();
+    await this.ctx.storage.deleteAlarm();
+    await this.touchRoom();
+    return Response.json({ roomCode }, { status: 201 });
+  }
+
+  private async getRoomStatus(
+    roomCode: string,
+    resumeToken: string | null,
+  ): Promise<Response> {
+    if (!ROOM_CODE_PATTERN.test(roomCode) || !(await this.isRoomActive())) {
+      return Response.json(
+        { error: "Room not found or expired" },
+        { status: 404 },
+      );
+    }
+
+    const banned =
+      isRoomResumeToken(resumeToken) &&
+      (await this.isResumeTokenBanned(resumeToken));
+    const state = await this.getRoomState();
+    const session = await this.getGameSession();
+    const canReconnect =
+      !banned &&
+      isRoomResumeToken(resumeToken) &&
+      (session.started
+        ? session.players.some((player) => player.resumeToken === resumeToken)
+        : this.getSocketForResumeToken(resumeToken) !== null);
+    const status: RoomStatus = {
+      roomCode,
+      playerCount: this.getPlayerCount(),
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      started: state.started,
+      canReconnect,
+      banned,
+    };
+    return Response.json(status, {
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
+  private async startGame(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<void> {
+    const state = await this.getRoomState();
+    if (state.started) {
+      return;
+    }
+
+    if (state.hostClientId !== attachment.clientId) {
+      this.sendRoomError(socket, attachment, "Only the host can start the game.");
+      return;
+    }
+
+    if (state.players.length < MIN_PLAYERS_TO_START) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `At least ${MIN_PLAYERS_TO_START} players must be connected before the host can start.`,
+      );
+      return;
+    }
+
+    const seed = generateSessionSeed();
+    const players = state.players.flatMap((player) => {
+      const peer = this.getSocketForClient(player.clientId);
+      if (!peer) {
+        return [];
+      }
+      const peerAttachment: unknown = peer.deserializeAttachment();
+      return isConnectionAttachment(peerAttachment)
+        ? [
+            {
+              clientId: player.clientId,
+              name: player.name,
+              avatar: player.avatar,
+              skinTone: player.skinTone,
+              locationId: DEFAULT_ISLAND_LOCATION_ID,
+              health: SURVIVAL_CONFIG.maxHealth,
+              stamina: SURVIVAL_CONFIG.maxStamina,
+              nextHealthLossAt: null,
+              respawnAt: null,
+              ...(isRoomResumeToken(peerAttachment.resumeToken)
+                ? { resumeToken: peerAttachment.resumeToken }
+                : {}),
+            },
+          ]
+        : [];
+    });
+    const session = {
+      started: true,
+      phase: "active",
+      seed,
+      rngState: seed,
+      progress: createInitialGameProgress(),
+      launchVotes: [],
+      launchResult: null,
+      players,
+    } satisfies StoredGameSession;
+    const startingInventories = new Map<string, PlayerInventory>();
+    for (const player of players) {
+      startingInventories.set(
+        player.clientId,
+        createStartingPlayerInventory(),
+      );
+    }
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put("gameSession", session);
+      await transaction.put(BOAT_STORAGE_KEY, createInitialBoatState());
+      for (const [clientId, inventory] of startingInventories) {
+        await transaction.put(this.getInventoryStorageKey(clientId), inventory);
+      }
+    });
+    for (const player of players) {
+      const peer = this.getSocketForClient(player.clientId);
+      if (!peer) {
+        continue;
+      }
+      const peerAttachment: unknown = peer.deserializeAttachment();
+      if (!isConnectionAttachment(peerAttachment)) {
+        throw new Error("A connected crew member has invalid connection state.");
+      }
+      const inventory = startingInventories.get(player.clientId);
+      if (!inventory) {
+        throw new Error("A starting inventory was not created for a crew member.");
+      }
+      this.sendInventoryState(peer, peerAttachment, inventory);
+    }
+    await this.touchRoom();
+    await this.broadcastRoomState();
+  }
+
+  private async toggleLaunchVote(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<void> {
+    const session = await this.getGameSession();
+    if (!session.started || session.phase !== "active") {
+      this.sendRoomError(socket, attachment, "This crew is not preparing to launch.");
+      return;
+    }
+
+    const voter = session.players.find(
+      (player) => player.clientId === attachment.clientId,
+    );
+    if (!voter) {
+      this.sendRoomError(socket, attachment, "Your crew member is not in this game.");
+      return;
+    }
+
+    const boat = await this.getBoatState();
+    if (!boat.components.hull) {
+      this.sendRoomError(socket, attachment, "Build a hull before the crew can launch.");
+      return;
+    }
+
+    const voting = !session.launchVotes.includes(attachment.clientId);
+    const launchVotes = voting
+      ? [...session.launchVotes, attachment.clientId]
+      : session.launchVotes.filter((clientId) => clientId !== attachment.clientId);
+    const nextSession: NormalizedGameSession = { ...session, launchVotes };
+    const connectedPlayers = session.players.filter(
+      (player) => this.getSocketForClient(player.clientId) !== null,
+    );
+    const allConnectedPlayersReady =
+      connectedPlayers.length > 0 &&
+      connectedPlayers.every((player) => launchVotes.includes(player.clientId));
+    const readyCount = connectedPlayers.filter((player) =>
+      launchVotes.includes(player.clientId),
+    ).length;
+    const voteMessage = voting
+      ? `${voter.name} voted to launch (${readyCount}/${connectedPlayers.length}).`
+      : `${voter.name} withdrew their launch vote (${readyCount}/${connectedPlayers.length}).`;
+
+    if (allConnectedPlayersReady) {
+      this.broadcastGameActionResult(
+        attachment.roomId,
+        `${voteMessage} The crew is setting sail.`,
+      );
+      await this.resolveLaunch(socket, attachment, nextSession, boat);
+      return;
+    }
+
+    await this.ctx.storage.put("gameSession", nextSession);
+    await this.touchRoom();
+    await this.broadcastRoomState();
+    this.broadcastGameActionResult(attachment.roomId, voteMessage);
+  }
+
+  private async resolveLaunch(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    session: NormalizedGameSession,
+    boat: BoatState,
+  ): Promise<void> {
+    const readiness = await this.getLaunchReadiness(session, boat);
+    const random = createSessionRandom(session.rngState);
+    const roll = Math.floor(random.next() * 100);
+    const outcome =
+      roll >= readiness.escapeChance
+        ? "failed_escape"
+        : roll < readiness.escapeChance * 0.6
+          ? "safe_escape"
+          : "costly_escape";
+    const summary =
+      outcome === "safe_escape"
+        ? "Your boat clears the reef and carries the whole crew into calm open water."
+        : outcome === "costly_escape"
+          ? "The boat makes it offshore, battered but afloat. Your crew escapes together."
+          : "The boat cannot hold its course through the swell. The crew washes back ashore together.";
+    const result: LaunchResult = {
+      outcome,
+      seed: session.seed,
+      roll,
+      escapeChance: readiness.escapeChance,
+      seaworthiness: calculateBoatAssessment(boat).seaworthiness,
+      supplyBonus: readiness.supplyBonus,
+      complicationPenalty: readiness.complicationPenalty,
+      crew: session.players.map((player) => player.name),
+      installedComponents: BOAT_COMPONENT_CATEGORIES.flatMap((category) => {
+        const component = boat.components[category];
+        return component
+          ? [`${category}: ${BOAT_COMPONENT_RECIPES[component.recipeId].name}`]
+          : [];
+      }),
+      progress: session.progress,
+      summary,
+    };
+
+    await this.ctx.storage.put("gameSession", {
+      ...session,
+      phase: "finished",
+      rngState: random.state,
+      launchResult: result,
+    } satisfies StoredGameSession);
+    await this.touchRoom();
+    await this.broadcastRoomState();
+    this.sendGameActionResult(socket, attachment, summary);
+  }
+
+  private async startRematch(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<void> {
+    const state = await this.getRoomState();
+    if (state.hostClientId !== attachment.clientId) {
+      this.sendRoomError(socket, attachment, "Only the host can start a rematch.");
+      return;
+    }
+
+    const session = await this.getGameSession();
+    if (!session.started || session.phase !== "finished") {
+      this.sendRoomError(socket, attachment, "Finish this launch before starting a rematch.");
+      return;
+    }
+
+    const seed = generateNextSessionSeed(session.seed);
+    const nextSession: NormalizedGameSession = {
+      ...session,
+      phase: "active",
+      seed,
+      rngState: seed,
+      progress: createInitialGameProgress(),
+      launchVotes: [],
+      launchResult: null,
+      players: session.players.map((player) => ({
+        ...player,
+        locationId: DEFAULT_ISLAND_LOCATION_ID,
+        health: SURVIVAL_CONFIG.maxHealth,
+        stamina: SURVIVAL_CONFIG.maxStamina,
+        nextHealthLossAt: null,
+        respawnAt: null,
+      })),
+    };
+    const cooldowns = await this.ctx.storage.list({ prefix: "cooldown:" });
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put("gameSession", nextSession);
+      await transaction.put(BOAT_STORAGE_KEY, createInitialBoatState());
+      await transaction.put(LOCATION_DROPS_STORAGE_KEY, []);
+      if (cooldowns.size > 0) {
+        await transaction.delete(Array.from(cooldowns.keys()));
+      }
+      for (const player of nextSession.players) {
+        await transaction.put(
+          this.getInventoryStorageKey(player.clientId),
+          createStartingPlayerInventory(),
+        );
+      }
+    });
+
+    for (const player of nextSession.players) {
+      const peer = this.getSocketForClient(player.clientId);
+      if (!peer) {
+        continue;
+      }
+      const peerAttachment: unknown = peer.deserializeAttachment();
+      if (!isConnectionAttachment(peerAttachment)) {
+        throw new Error("A connected crew member has invalid connection state.");
+      }
+      this.sendInventoryState(
+        peer,
+        peerAttachment,
+        createStartingPlayerInventory(),
+      );
+    }
+    await this.touchRoom();
+    await this.broadcastRoomState();
+    this.sendGameActionResult(socket, attachment, "A fresh island, a fresh start. Your crew is back at the wreck shore.");
+  }
+
+  private async updateProfile(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    profile: IncomingPlayerProfile,
+  ): Promise<void> {
+    const name = normalizePlayerName(profile.name);
+    const avatar = profile.avatar;
+    const skinTone = profile.skinTone ?? DEFAULT_PLAYER_SKIN_TONE;
+    if (
+      !name ||
+      !isPlayerAvatar(avatar) ||
+      !isPlayerSkinTone(skinTone)
+    ) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Enter a valid player name, character, and skin tone.",
+      );
+      return;
+    }
+
+    socket.serializeAttachment({
+      ...attachment,
+      name,
+      avatar,
+      skinTone,
+    } satisfies ConnectionAttachment);
+    const session = await this.getGameSession();
+    if (session.started) {
+      await this.ctx.storage.put("gameSession", {
+        ...session,
+        players: session.players.map((player) =>
+          player.clientId === attachment.clientId
+            ? { ...player, name, avatar, skinTone }
+            : player,
+        ),
+      } satisfies StoredGameSession);
+    }
+    await this.touchRoom();
+    await this.broadcastRoomState();
+  }
+
+  private async sendPlayerInventory(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<void> {
+    if (!(await this.isRoomStarted())) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Your pack is available once the game starts.",
+      );
+      return;
+    }
+
+    const inventory = await this.getPlayerInventory(attachment.clientId);
+    this.sendInventoryState(socket, attachment, inventory);
+  }
+
+  private async consumeInventoryFood(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    slotIndex: number,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const slot = inventory.slots[slotIndex];
+    if (!slot || !isSurvivalFood(slot.itemId)) {
+      this.sendRoomError(socket, attachment, "Only coconuts and cooked fish can be eaten.");
+      return;
+    }
+
+    const effects = SURVIVAL_CONFIG.food[slot.itemId];
+    const health = Math.min(
+      SURVIVAL_CONFIG.maxHealth,
+      player.health + effects.health,
+    );
+    const stamina = Math.min(
+      SURVIVAL_CONFIG.maxStamina,
+      player.stamina + effects.stamina,
+    );
+    if (health === player.health && stamina === player.stamina) {
+      this.sendRoomError(socket, attachment, "Your health and stamina are already full.");
+      return;
+    }
+
+    const consumedInventory = removeInventorySlotQuantity(
+      inventory,
+      slotIndex,
+      1,
+    );
+    if (!consumedInventory) {
+      this.sendRoomError(socket, attachment, "That food is no longer in your pack.");
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const players = session.players.map((entry) =>
+      entry.clientId === player.clientId
+        ? {
+            ...entry,
+            health,
+            stamina,
+            nextHealthLossAt:
+              stamina > 0
+                ? null
+                : entry.nextHealthLossAt ??
+                  Date.now() + SURVIVAL_CONFIG.exhaustionDamageIntervalMs,
+          }
+        : entry,
+    );
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        consumedInventory,
+      );
+      await transaction.put("gameSession", {
+        ...session,
+        players,
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, consumedInventory);
+    await this.broadcastRoomState();
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      `Ate ${INVENTORY_ITEMS[slot.itemId].name}.`,
+    );
+  }
+
+  private async travelPlayer(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    locationId: IslandLocationId,
+  ): Promise<void> {
+    await this.processSurvivalDeadlines(Date.now());
+    const session = await this.getGameSession();
+    if (!session.started || session.phase !== "active") {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "You can travel while the crew is exploring the island.",
+      );
+      return;
+    }
+
+    const movingPlayer = session.players.find(
+      (player) => player.clientId === attachment.clientId,
+    );
+    if (!movingPlayer) {
+      this.sendRoomError(socket, attachment, "Your crew member is not in this game.");
+      return;
+    }
+    if (movingPlayer.health <= 0 || movingPlayer.respawnAt !== null) {
+      this.sendRoomError(socket, attachment, "You are downed and cannot travel yet.");
+      return;
+    }
+    const currentLocationId =
+      movingPlayer.locationId ?? DEFAULT_ISLAND_LOCATION_ID;
+    if (currentLocationId === locationId) {
+      return;
+    }
+    if (!areIslandLocationsAdjacent(currentLocationId, locationId)) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "You can only travel to a directly connected nearby location.",
+      );
+      return;
+    }
+    if (movingPlayer.stamina < SURVIVAL_CONFIG.travelStaminaCost) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `Travel requires ${SURVIVAL_CONFIG.travelStaminaCost} stamina.`,
+      );
+      return;
+    }
+
+    const now = Date.now();
+    const stamina = movingPlayer.stamina - SURVIVAL_CONFIG.travelStaminaCost;
+    const players = session.players.map((player) =>
+      player.clientId === attachment.clientId
+        ? {
+            ...player,
+            locationId,
+            stamina,
+            nextHealthLossAt:
+              stamina === 0
+                ? now + SURVIVAL_CONFIG.exhaustionDamageIntervalMs
+                : null,
+          }
+        : player,
+    );
+
+    await this.ctx.storage.put("gameSession", {
+      ...session,
+      players,
+      progress: recordGameAction(session.progress, locationId),
+    } satisfies StoredGameSession);
+    await this.touchRoom();
+    await this.broadcastRoomState();
+  }
+
+  private async movePlayerInventory(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    command: { type: "inventory_move"; fromSlot: number; toSlot: number },
+  ): Promise<void> {
+    await this.processSurvivalDeadlines(Date.now());
+    const session = await this.getGameSession();
+    if (!session.started || session.phase !== "active") {
+      this.sendRoomError(
+        socket,
+        attachment,
+        session.phase === "finished"
+          ? "Your pack is locked after launch. Start a rematch to play again."
+          : "Your pack is available once the game starts.",
+      );
+      return;
+    }
+    const player = session.players.find(
+      (entry) => entry.clientId === attachment.clientId,
+    );
+    if (!player || player.health <= 0 || player.respawnAt !== null) {
+      this.sendRoomError(socket, attachment, "You are downed and cannot manage your pack yet.");
+      return;
+    }
+
+    const inventory = await this.getPlayerInventory(attachment.clientId);
+    const movedInventory = moveInventorySlots(
+      inventory,
+      command.fromSlot,
+      command.toSlot,
+    );
+    if (movedInventory !== inventory) {
+      await this.ctx.storage.put(
+        this.getInventoryStorageKey(attachment.clientId),
+        movedInventory,
+      );
+    }
+    this.sendInventoryState(socket, attachment, movedInventory);
+  }
+
+  private async dropPlayerInventoryItem(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    command: { type: "inventory_drop"; slotIndex: number; quantity: number },
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const droppedInventory = removeInventorySlotQuantity(
+      inventory,
+      command.slotIndex,
+      command.quantity,
+    );
+    if (!droppedInventory) {
+      this.sendRoomError(socket, attachment, "That item is no longer in your pack.");
+      return;
+    }
+
+    const locationId = player.locationId ?? DEFAULT_ISLAND_LOCATION_ID;
+    const slot = inventory.slots[command.slotIndex];
+    if (!slot) {
+      this.sendRoomError(socket, attachment, "That item is no longer in your pack.");
+      return;
+    }
+
+    const locationDrops = await this.getLocationDrops();
+    const nextDrops = addLocationDrops(locationDrops, {
+      locationId,
+      itemId: slot.itemId,
+      quantity: command.quantity,
+      droppedBy: player.name,
+    });
+    if (!nextDrops) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "There is no space to leave more items at this location.",
+      );
+      return;
+    }
+
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        droppedInventory,
+      );
+      await transaction.put(LOCATION_DROPS_STORAGE_KEY, nextDrops);
+      await transaction.put("gameSession", {
+        ...session,
+        progress: recordGameAction(
+          session.progress,
+          player.locationId ?? DEFAULT_ISLAND_LOCATION_ID,
+        ),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, droppedInventory);
+    await this.broadcastRoomState();
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      `Left ${command.quantity} × ${INVENTORY_ITEMS[slot.itemId].name} here for the crew.`,
+    );
+  }
+
+  private async pickUpLocationItem(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    dropId: string,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const locationId = player.locationId ?? DEFAULT_ISLAND_LOCATION_ID;
+    const locationDrops = await this.getLocationDrops();
+    const drop = locationDrops.find(
+      (entry) => entry.dropId === dropId && entry.locationId === locationId,
+    );
+    if (!drop) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "That item is no longer at your current location.",
+      );
+      return;
+    }
+
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const addition = addInventoryItems(
+      inventory,
+      drop.itemId,
+      drop.quantity,
+    );
+    if (addition.added === 0) {
+      this.sendRoomError(socket, attachment, "Your pack is full.");
+      return;
+    }
+
+    const nextDrops =
+      addition.remaining > 0
+        ? locationDrops.map((entry) =>
+            entry.dropId === dropId
+              ? { ...entry, quantity: addition.remaining }
+              : entry,
+          )
+        : locationDrops.filter((entry) => entry.dropId !== dropId);
+    const session = await this.getGameSession();
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        addition.inventory,
+      );
+      await transaction.put(LOCATION_DROPS_STORAGE_KEY, nextDrops);
+      await transaction.put("gameSession", {
+        ...session,
+        progress: recordGameAction(session.progress, locationId),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, addition.inventory);
+    await this.broadcastRoomState();
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      `Picked up ${addition.added} × ${INVENTORY_ITEMS[drop.itemId].name}.`,
+    );
+  }
+
+  private async searchLocation(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const locationId = player.locationId ?? DEFAULT_ISLAND_LOCATION_ID;
+    if (player.stamina < SURVIVAL_CONFIG.searchStaminaCost) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `Searching requires ${SURVIVAL_CONFIG.searchStaminaCost} stamina.`,
+      );
+      return;
+    }
+    if (
+      !(await this.checkActionCooldown(
+        socket,
+        attachment,
+        "search",
+        locationId,
+      ))
+    ) {
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const random = createSessionRandom(session.rngState);
+    const found = rollSearchLoot(locationId, random.next);
+    const complication = rollSearchComplication(random.next);
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const addition = addInventoryItems(inventory, found.itemId, found.quantity);
+    const now = Date.now();
+    const stamina = player.stamina - SURVIVAL_CONFIG.searchStaminaCost;
+    const players = session.players.map((entry) =>
+      entry.clientId === player.clientId
+        ? {
+            ...entry,
+            stamina,
+            nextHealthLossAt:
+              stamina === 0
+                ? now + SURVIVAL_CONFIG.exhaustionDamageIntervalMs
+                : null,
+          }
+        : entry,
+    );
+    const locationDrops = await this.getLocationDrops();
+    const nextDrops =
+      addition.remaining > 0
+        ? addLocationDrops(locationDrops, {
+            locationId,
+            itemId: found.itemId,
+            quantity: addition.remaining,
+            droppedBy: player.name,
+          })
+        : locationDrops;
+    if (!nextDrops) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "The shared pile here is full. Pick up some items before searching again.",
+      );
+      return;
+    }
+
+    await this.ctx.storage.transaction(async (transaction) => {
+      if (addition.added > 0) {
+        await transaction.put(
+          this.getInventoryStorageKey(player.clientId),
+          addition.inventory,
+        );
+      }
+      if (addition.remaining > 0) {
+        await transaction.put(LOCATION_DROPS_STORAGE_KEY, nextDrops);
+      }
+      await transaction.put("gameSession", {
+        ...session,
+        players,
+        rngState: random.state,
+        progress: recordGameAction(session.progress, locationId, {
+          searches: 1,
+          itemsFound: found.quantity,
+          complication: complication !== null,
+        }),
+      } satisfies StoredGameSession);
+      await transaction.put(
+        this.getActionCooldownKey(player.clientId, "search", locationId),
+        Date.now() + ACTION_COOLDOWN_DURATIONS_MS.search,
+      );
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, addition.inventory);
+    await this.broadcastRoomState();
+    const itemName = INVENTORY_ITEMS[found.itemId].name;
+    const packed = addition.added
+      ? `Added ${addition.added} to your pack.`
+      : "Your pack was full, so it was left here for the crew.";
+    const spilled = addition.remaining
+      ? ` ${addition.remaining} more are in the shared pile.`
+      : "";
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      `Found ${found.quantity} × ${itemName}. ${packed}${spilled}${complication ? ` ${complication}` : ""}`,
+    );
+  }
+
+  private async fishAtLocation(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const locationId = player.locationId ?? DEFAULT_ISLAND_LOCATION_ID;
+    const features = getIslandLocation(locationId).features;
+    if (
+      !features.some(
+        (feature) => feature === "water" || feature === "freshwater",
+      )
+    ) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Fishing is only available at a water-side location.",
+      );
+      return;
+    }
+
+    const inventory = await this.getPlayerInventory(player.clientId);
+    if (countInventoryItem(inventory, "fishing_rod") === 0) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "You need a fishing rod before you can fish here.",
+      );
+      return;
+    }
+    if (
+      !(await this.checkActionCooldown(
+        socket,
+        attachment,
+        "fish",
+        locationId,
+      ))
+    ) {
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const random = createSessionRandom(session.rngState);
+    const found = rollFishingLoot(random.next);
+    const complication = rollSearchComplication(random.next);
+    const addition = addInventoryItems(inventory, found.itemId, found.quantity);
+    const locationDrops = await this.getLocationDrops();
+    const nextDrops =
+      addition.remaining > 0
+        ? addLocationDrops(locationDrops, {
+            locationId,
+            itemId: found.itemId,
+            quantity: addition.remaining,
+            droppedBy: player.name,
+          })
+        : locationDrops;
+    if (!nextDrops) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "The shared pile here is full. Pick up some items before fishing again.",
+      );
+      return;
+    }
+
+    await this.ctx.storage.transaction(async (transaction) => {
+      if (addition.added > 0) {
+        await transaction.put(
+          this.getInventoryStorageKey(player.clientId),
+          addition.inventory,
+        );
+      }
+      if (addition.remaining > 0) {
+        await transaction.put(LOCATION_DROPS_STORAGE_KEY, nextDrops);
+      }
+      await transaction.put("gameSession", {
+        ...session,
+        rngState: random.state,
+        progress: recordGameAction(session.progress, locationId, {
+          fishingTrips: 1,
+          itemsFound: found.quantity,
+          complication: complication !== null,
+        }),
+      } satisfies StoredGameSession);
+      await transaction.put(
+        this.getActionCooldownKey(player.clientId, "fish", locationId),
+        Date.now() + ACTION_COOLDOWN_DURATIONS_MS.fish,
+      );
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, addition.inventory);
+    await this.broadcastRoomState();
+    const itemName = INVENTORY_ITEMS[found.itemId].name;
+    const packed = addition.added
+      ? `Added ${addition.added} to your pack.`
+      : "Your pack was full, so it was left here for the crew.";
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      `Caught ${found.quantity} × ${itemName}. ${packed}${complication ? ` ${complication}` : ""}`,
+    );
+  }
+
+  private async craftInventoryRecipe(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    recipeId: InventoryRecipeId,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const recipe = INVENTORY_RECIPES[recipeId];
+    const session = await this.getGameSession();
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const consumed = consumeInventoryItems(inventory, recipe.ingredients);
+    if (!consumed) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "You do not have all the ingredients for that recipe.",
+      );
+      return;
+    }
+
+    const addition = addInventoryItems(
+      consumed,
+      recipe.result.itemId,
+      recipe.result.quantity,
+    );
+    if (addition.remaining > 0) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Make room in your pack before crafting that item.",
+      );
+      return;
+    }
+
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        addition.inventory,
+      );
+      await transaction.put("gameSession", {
+        ...session,
+        progress: recordGameAction(
+          session.progress,
+          player.locationId ?? DEFAULT_ISLAND_LOCATION_ID,
+        ),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, addition.inventory);
+    this.sendGameActionResult(
+      socket,
+      attachment,
+      `Crafted ${recipe.result.quantity} × ${INVENTORY_ITEMS[recipe.result.itemId].name}.`,
+    );
+  }
+
+  private async installBoatComponent(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    recipeId: BoatComponentRecipeId,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const recipe = BOAT_COMPONENT_RECIPES[recipeId];
+    const session = await this.getGameSession();
+    const boat = await this.getBoatState();
+    const installed = boat.components[recipe.category];
+    if (installed) {
+      const installedQuality =
+        BOAT_COMPONENT_RECIPES[installed.recipeId].quality;
+      if (installed.recipeId === recipeId) {
+        this.sendRoomError(
+          socket,
+          attachment,
+          "That boat component is already installed.",
+        );
+        return;
+      }
+      if (installedQuality >= recipe.quality) {
+        this.sendRoomError(
+          socket,
+          attachment,
+          "The boat already has an equal or better component in that category.",
+        );
+        return;
+      }
+    }
+
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const refundedInventory = installed
+      ? refundBoatComponentMaterials(inventory, installed.recipeId)
+      : inventory;
+    if (!refundedInventory) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Make room in your pack before replacing this part so its materials can be returned.",
+      );
+      return;
+    }
+
+    const consumed = consumeInventoryItems(
+      refundedInventory,
+      recipe.ingredients,
+    );
+    if (!consumed) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "You do not have the materials needed for that boat component.",
+      );
+      return;
+    }
+
+    const nextBoat: BoatState = {
+      revision: boat.revision + 1,
+      components: {
+        ...boat.components,
+        [recipe.category]: {
+          recipeId,
+          installedBy: player.name,
+        },
+      },
+    };
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        consumed,
+      );
+      await transaction.put(BOAT_STORAGE_KEY, nextBoat);
+      await transaction.put("gameSession", {
+        ...session,
+        progress: recordGameAction(
+          session.progress,
+          player.locationId ?? DEFAULT_ISLAND_LOCATION_ID,
+        ),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, consumed);
+    await this.broadcastRoomState();
+    this.broadcastGameActionResult(
+      attachment.roomId,
+      `${player.name} installed ${recipe.name} on the crew's boat.`,
+    );
+  }
+
+  private async removeBoatComponent(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    category: BoatComponentCategory,
+  ): Promise<void> {
+    const player = await this.getAliveStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const session = await this.getGameSession();
+    const boat = await this.getBoatState();
+    const installed = boat.components[category];
+    if (!installed) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        `There is no ${category} component installed to remove.`,
+      );
+      return;
+    }
+
+    const inventory = await this.getPlayerInventory(player.clientId);
+    const refundedInventory = refundBoatComponentMaterials(
+      inventory,
+      installed.recipeId,
+    );
+    if (!refundedInventory) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Make room in your pack before removing this part so all materials can be returned.",
+      );
+      return;
+    }
+
+    const components = { ...boat.components };
+    delete components[category];
+    const nextBoat: BoatState = {
+      revision: boat.revision + 1,
+      components,
+    };
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(
+        this.getInventoryStorageKey(player.clientId),
+        refundedInventory,
+      );
+      await transaction.put(BOAT_STORAGE_KEY, nextBoat);
+      await transaction.put("gameSession", {
+        ...session,
+        progress: recordGameAction(
+          session.progress,
+          player.locationId ?? DEFAULT_ISLAND_LOCATION_ID,
+        ),
+      } satisfies StoredGameSession);
+    });
+    await this.touchRoom();
+    this.sendInventoryState(socket, attachment, refundedInventory);
+    await this.broadcastRoomState();
+    this.broadcastGameActionResult(
+      attachment.roomId,
+      `${player.name} removed the boat's ${category} part (${BOAT_COMPONENT_RECIPES[installed.recipeId].name}) and recovered its materials.`,
+    );
+  }
+
+  private async sendChatMessage(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    rawMessage: string,
+  ): Promise<void> {
+    const player = await this.getStartedPlayer(socket, attachment);
+    if (!player) {
+      return;
+    }
+
+    const message = rawMessage
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!message) {
+      this.sendRoomError(socket, attachment, "Write a message before sending.");
+      return;
+    }
+
+    const sentAt = Date.now();
+    const rateLimitKey = `chatRate:${player.clientId}`;
+    const storedMessage = await this.ctx.storage.transaction(async (transaction) => {
+      const savedRate = await transaction.get<unknown>(rateLimitKey);
+      if (savedRate !== undefined && !isChatTimestampList(savedRate)) {
+        throw new Error("Stored chat rate limit is invalid.");
+      }
+      const recentTimestamps = (savedRate ?? []).filter(
+        (timestamp) => sentAt - timestamp < CHAT_RATE_WINDOW_MS,
+      );
+      if (recentTimestamps.length >= CHAT_RATE_LIMIT) {
+        return null;
+      }
+
+      const savedHistory = await transaction.get<unknown>(CHAT_STORAGE_KEY);
+      if (savedHistory !== undefined && !isChatMessageHistory(savedHistory)) {
+        throw new Error("Stored room chat history is invalid.");
+      }
+
+      const chatMessage: ChatMessage = {
+        id: crypto.randomUUID(),
+        clientId: player.clientId,
+        playerName: player.name,
+        message,
+        sentAt,
+      };
+      const history = savedHistory ?? [];
+      await transaction.put(CHAT_STORAGE_KEY, [
+        ...history.slice(-(MAX_CHAT_HISTORY_MESSAGES - 1)),
+        chatMessage,
+      ]);
+      await transaction.put(rateLimitKey, [...recentTimestamps, sentAt]);
+      return chatMessage;
+    });
+
+    if (!storedMessage) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "You're sending messages too quickly. Try again in a moment.",
+      );
+      return;
+    }
+
+    await this.broadcastRoomState();
+  }
+
+  private async voteKick(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    targetClientId: string,
+  ): Promise<void> {
+    const state = await this.getRoomState();
+    const voter = state.players.find(
+      (player) =>
+        player.clientId === attachment.clientId && player.connected,
+    );
+    const target = state.players.find(
+      (player) => player.clientId === targetClientId && player.connected,
+    );
+    if (!voter || !target || target.clientId === voter.clientId) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Choose another connected crew member to vote against.",
+      );
+      return;
+    }
+
+    const eligibleVoterClientIds = state.players
+      .filter(
+        (player) => player.connected && player.clientId !== target.clientId,
+      )
+      .map((player) => player.clientId);
+    const requiredVotes = Math.floor(eligibleVoterClientIds.length / 2) + 1;
+    const voteResult = await this.ctx.storage.transaction(async (transaction) => {
+      const saved = await transaction.get<unknown>(VOTE_KICKS_STORAGE_KEY);
+      if (saved !== undefined && !isStoredVoteKickCollection(saved)) {
+        throw new Error("Stored vote-kick state is invalid.");
+      }
+
+      const voteKicks = saved ?? {};
+      const existing = voteKicks[target.clientId];
+      const current =
+        existing &&
+        sameStringLists(
+          existing.eligibleVoterClientIds,
+          eligibleVoterClientIds,
+        )
+          ? existing
+          : { eligibleVoterClientIds, voterClientIds: [] };
+      if (current.voterClientIds.includes(voter.clientId)) {
+        return { status: "duplicate" as const };
+      }
+
+      const voterClientIds = [...current.voterClientIds, voter.clientId];
+      if (voterClientIds.length >= requiredVotes) {
+        delete voteKicks[target.clientId];
+        if (Object.keys(voteKicks).length === 0) {
+          await transaction.delete(VOTE_KICKS_STORAGE_KEY);
+        } else {
+          await transaction.put(VOTE_KICKS_STORAGE_KEY, voteKicks);
+        }
+        return { status: "passed" as const };
+      }
+
+      voteKicks[target.clientId] = {
+        eligibleVoterClientIds,
+        voterClientIds,
+      };
+      await transaction.put(VOTE_KICKS_STORAGE_KEY, voteKicks);
+      return {
+        status: "pending" as const,
+        voterCount: voterClientIds.length,
+      };
+    });
+
+    if (voteResult.status === "duplicate") {
+      this.sendRoomError(socket, attachment, "You have already voted against this player.");
+      return;
+    }
+
+    if (voteResult.status === "passed") {
+      const targetSocket = this.getSocketForClient(target.clientId);
+      if (!targetSocket) {
+        this.sendRoomError(
+          socket,
+          attachment,
+          "That player disconnected before the vote passed.",
+        );
+        return;
+      }
+      const targetAttachment: unknown = targetSocket.deserializeAttachment();
+      if (!isConnectionAttachment(targetAttachment)) {
+        throw new Error("A connected crew member has invalid connection state.");
+      }
+      await this.removePlayerFromRoom(
+        state,
+        target,
+        targetSocket,
+        targetAttachment,
+        "vote",
+      );
+      return;
+    }
+
+    await this.broadcastRoomState();
+    this.broadcastGameActionResult(
+      attachment.roomId,
+      `${voter.name} voted to remove ${target.name} (${voteResult.voterCount}/${requiredVotes}).`,
+    );
+  }
+
+  private async hostRemovePlayer(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    targetClientId: string,
+    ban: boolean,
+  ): Promise<void> {
+    const state = await this.getRoomState();
+    if (state.hostClientId !== attachment.clientId) {
+      this.sendRoomError(socket, attachment, "Only the host can remove or ban players.");
+      return;
+    }
+
+    const target = state.players.find(
+      (player) => player.clientId === targetClientId && player.connected,
+    );
+    if (!target || target.clientId === attachment.clientId) {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "Choose another connected crew member.",
+      );
+      return;
+    }
+
+    const targetSocket = this.getSocketForClient(target.clientId);
+    if (!targetSocket) {
+      this.sendRoomError(socket, attachment, "That player is no longer connected.");
+      return;
+    }
+    const targetAttachment: unknown = targetSocket.deserializeAttachment();
+    if (!isConnectionAttachment(targetAttachment)) {
+      throw new Error("A connected crew member has invalid connection state.");
+    }
+
+    let resumeTokenHash: string | undefined;
+    if (ban) {
+      if (!isRoomResumeToken(targetAttachment.resumeToken)) {
+        this.sendRoomError(
+          socket,
+          attachment,
+          "This player's reconnect token is unavailable, so they cannot be banned.",
+        );
+        return;
+      }
+      resumeTokenHash = await hashResumeToken(targetAttachment.resumeToken);
+    }
+
+    const result = await this.removePlayerFromRoom(
+      state,
+      target,
+      targetSocket,
+      targetAttachment,
+      ban ? "ban" : "host",
+      resumeTokenHash,
+    );
+    if (result === "already_banned") {
+      this.sendRoomError(socket, attachment, "That player is already banned.");
+    } else if (result === "ban_limit") {
+      this.sendRoomError(socket, attachment, "This room has reached its ban limit.");
+    }
+  }
+
+  private async removePlayerFromRoom(
+    state: RoomState,
+    target: RoomPlayer,
+    targetSocket: WebSocket,
+    targetAttachment: ConnectionAttachment,
+    reason: "host" | "vote" | "ban",
+    resumeTokenHash?: string,
+  ): Promise<"removed" | "already_banned" | "ban_limit"> {
+    const session = await this.getGameSession();
+    const nextHostClientId =
+      state.hostClientId === target.clientId
+        ? getNextConnectedPlayerId(state.players, target.clientId)
+        : state.hostClientId;
+
+    const result = await this.ctx.storage.transaction(async (transaction) => {
+      if (resumeTokenHash) {
+        const savedBans = await transaction.get<unknown>(
+          ROOM_BANS_STORAGE_KEY,
+        );
+        if (savedBans !== undefined && !isStoredRoomBanList(savedBans)) {
+          throw new Error("Stored room bans are invalid.");
+        }
+        const bans = savedBans ?? [];
+        if (bans.includes(resumeTokenHash)) {
+          return "already_banned" as const;
+        }
+        if (bans.length >= MAX_ROOM_BANS) {
+          return "ban_limit" as const;
+        }
+        await transaction.put(ROOM_BANS_STORAGE_KEY, [...bans, resumeTokenHash]);
+      }
+
+      if (session.started) {
+        await transaction.put("gameSession", {
+          ...session,
+          players: session.players.filter(
+            (player) => player.clientId !== target.clientId,
+          ),
+          launchVotes: session.launchVotes.filter(
+            (clientId) => clientId !== target.clientId,
+          ),
+        } satisfies StoredGameSession);
+      }
+      await transaction.delete(this.getInventoryStorageKey(target.clientId));
+      if (nextHostClientId) {
+        await transaction.put("hostClientId", nextHostClientId);
+      } else {
+        await transaction.delete("hostClientId");
+      }
+
+      const savedVoteKicks = await transaction.get<unknown>(
+        VOTE_KICKS_STORAGE_KEY,
+      );
+      if (
+        savedVoteKicks !== undefined &&
+        !isStoredVoteKickCollection(savedVoteKicks)
+      ) {
+        throw new Error("Stored vote-kick state is invalid.");
+      }
+      const remainingVoteKicks: Record<string, StoredVoteKick> = {};
+      for (const [voteTargetId, vote] of Object.entries(savedVoteKicks ?? {})) {
+        if (
+          voteTargetId !== target.clientId &&
+          !vote.eligibleVoterClientIds.includes(target.clientId)
+        ) {
+          remainingVoteKicks[voteTargetId] = vote;
+        }
+      }
+      if (Object.keys(remainingVoteKicks).length === 0) {
+        await transaction.delete(VOTE_KICKS_STORAGE_KEY);
+      } else {
+        await transaction.put(VOTE_KICKS_STORAGE_KEY, remainingVoteKicks);
+      }
+      return "removed" as const;
+    });
+
+    if (result !== "removed") {
+      return result;
+    }
+
+    const reasonMessage =
+      reason === "ban"
+        ? "You were banned from this room."
+        : reason === "vote"
+          ? "Your crew voted to remove you from this room."
+          : "The host removed you from this room.";
+    this.sendRoomError(targetSocket, targetAttachment, reasonMessage);
+    targetSocket.close(4001, reasonMessage);
+    await this.broadcastRoomState();
+    this.broadcastGameActionResult(
+      targetAttachment.roomId,
+      reason === "ban"
+        ? `${target.name} was banned from the room.`
+        : reason === "vote"
+          ? `${target.name} was removed by a crew vote.`
+          : `${target.name} was removed by the host.`,
+    );
+    return "removed";
+  }
+
+  private broadcastGameActionResult(
+    roomId: string,
+    message: string,
+  ): void {
+    const outgoing = JSON.stringify({
+      type: "message",
+      roomId,
+      clientId: "server",
+      data: { type: "game_action_result", message },
+    });
+    for (const peer of this.ctx.getWebSockets()) {
+      if (peer.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+      const peerAttachment: unknown = peer.deserializeAttachment();
+      if (
+        isConnectionAttachment(peerAttachment) &&
+        peerAttachment.roomId === roomId
+      ) {
+        peer.send(outgoing);
+      }
+    }
+  }
+
+  private async getStartedPlayer(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<NormalizedGamePlayer | null> {
+    await this.processSurvivalDeadlines(Date.now());
+    const session = await this.getGameSession();
+    if (!session.started || session.phase !== "active") {
+      this.sendRoomError(
+        socket,
+        attachment,
+        session.phase === "finished"
+          ? "The crew's launch is complete. Start a rematch to play again."
+          : "These actions are available once the game starts.",
+      );
+      return null;
+    }
+
+    const player = session.players.find(
+      (entry) => entry.clientId === attachment.clientId,
+    );
+    if (!player) {
+      this.sendRoomError(socket, attachment, "Your crew member is not in this game.");
+      return null;
+    }
+    return player;
+  }
+
+  private async getAliveStartedPlayer(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+  ): Promise<NormalizedGamePlayer | null> {
+    const player = await this.getStartedPlayer(socket, attachment);
+    if (!player) {
+      return null;
+    }
+    if (player.health <= 0 || player.respawnAt !== null) {
+      this.sendRoomError(socket, attachment, "You are downed. Wait to recover before taking action.");
+      return null;
+    }
+    return player;
+  }
+
+  private async checkActionCooldown(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    action: CooldownAction,
+    locationId: IslandLocationId,
+  ): Promise<boolean> {
+    const key = this.getActionCooldownKey(
+      attachment.clientId,
+      action,
+      locationId,
+    );
+    const readyAt = await this.ctx.storage.get<number>(key);
+    const remaining = getRemainingCooldown(
+      readyAt,
+      ACTION_COOLDOWN_DURATIONS_MS[action],
+    );
+    if (remaining > 0) {
+      await this.broadcastRoomState();
+      this.sendRoomError(
+        socket,
+        attachment,
+        `Wait ${Math.ceil(remaining / 1000)} seconds before doing that here again.`,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  private getActionCooldownKey(
+    clientId: string,
+    action: CooldownAction,
+    locationId: IslandLocationId,
+  ): string {
+    return `cooldown:${clientId}:${locationId}:${action}`;
+  }
+
+  private async getActionCooldowns(
+    clientId: string,
+    locationId: IslandLocationId,
+  ): Promise<PlayerActionCooldowns> {
+    const [searchReadyAt, fishReadyAt] = await Promise.all([
+      this.ctx.storage.get<number>(
+        this.getActionCooldownKey(clientId, "search", locationId),
+      ),
+      this.ctx.storage.get<number>(
+        this.getActionCooldownKey(clientId, "fish", locationId),
+      ),
+    ]);
+
+    return {
+      locationId,
+      searchRemainingMs: getRemainingCooldown(
+        searchReadyAt,
+        ACTION_COOLDOWN_DURATIONS_MS.search,
+      ),
+      fishRemainingMs: getRemainingCooldown(
+        fishReadyAt,
+        ACTION_COOLDOWN_DURATIONS_MS.fish,
+      ),
+    };
+  }
+
+  private async getLocationDrops(): Promise<LocationItemDrop[]> {
+    const stored = await this.ctx.storage.get<unknown>(
+      LOCATION_DROPS_STORAGE_KEY,
+    );
+    if (stored === undefined) {
+      return [];
+    }
+    if (
+      !Array.isArray(stored) ||
+      stored.length > MAX_DEATH_LOCATION_DROPS ||
+      !stored.every(isLocationItemDrop)
+    ) {
+      throw new Error("Stored location item drops are invalid.");
+    }
+    return stored;
+  }
+
+  private async getPlayerInventory(
+    clientId: string,
+  ): Promise<PlayerInventory> {
+    const storageKey = this.getInventoryStorageKey(clientId);
+    const stored = await this.ctx.storage.get<unknown>(storageKey);
+    if (stored === undefined) {
+      const inventory = createStartingPlayerInventory();
+      await this.ctx.storage.put(storageKey, inventory);
+      return inventory;
+    }
+    if (!isPlayerInventory(stored)) {
+      throw new Error("Stored player inventory is invalid.");
+    }
+    return stored;
+  }
+
+  private async getBoatState(): Promise<BoatState> {
+    const stored = await this.ctx.storage.get<unknown>(BOAT_STORAGE_KEY);
+    if (stored === undefined) {
+      return createInitialBoatState();
+    }
+    if (!isBoatState(stored)) {
+      throw new Error("Stored boat state is invalid.");
+    }
+    return stored;
+  }
+
+  private async getChatMessages(): Promise<ChatMessage[]> {
+    const stored = await this.ctx.storage.get<unknown>(CHAT_STORAGE_KEY);
+    if (stored === undefined) {
+      return [];
+    }
+    if (!isChatMessageHistory(stored)) {
+      throw new Error("Stored room chat history is invalid.");
+    }
+    return stored;
+  }
+
+  private async getVoteKickStates(players: RoomPlayer[]): Promise<VoteKickState[]> {
+    const stored = await this.ctx.storage.get<unknown>(VOTE_KICKS_STORAGE_KEY);
+    if (stored === undefined) {
+      return [];
+    }
+    if (!isStoredVoteKickCollection(stored)) {
+      throw new Error("Stored vote-kick state is invalid.");
+    }
+
+    const connectedPlayers = players.filter((player) => player.connected);
+    const activeVotes: Record<string, StoredVoteKick> = {};
+    const voteStates: VoteKickState[] = [];
+    let hasStaleVotes = false;
+    for (const [targetClientId, vote] of Object.entries(stored)) {
+      const targetIsConnected = connectedPlayers.some(
+        (player) => player.clientId === targetClientId,
+      );
+      const eligibleVoterClientIds = connectedPlayers
+        .filter((player) => player.clientId !== targetClientId)
+        .map((player) => player.clientId);
+      const requiredVotes = Math.floor(eligibleVoterClientIds.length / 2) + 1;
+      if (
+        !targetIsConnected ||
+        !sameStringLists(vote.eligibleVoterClientIds, eligibleVoterClientIds) ||
+        vote.voterClientIds.length >= requiredVotes
+      ) {
+        hasStaleVotes = true;
+        continue;
+      }
+
+      activeVotes[targetClientId] = vote;
+      voteStates.push({
+        targetClientId,
+        voterClientIds: vote.voterClientIds,
+        requiredVotes,
+      });
+    }
+
+    if (hasStaleVotes) {
+      if (Object.keys(activeVotes).length === 0) {
+        await this.ctx.storage.delete(VOTE_KICKS_STORAGE_KEY);
+      } else {
+        await this.ctx.storage.put(VOTE_KICKS_STORAGE_KEY, activeVotes);
+      }
+    }
+    return voteStates;
+  }
+
+  private async getRoomBans(): Promise<string[]> {
+    const stored = await this.ctx.storage.get<unknown>(ROOM_BANS_STORAGE_KEY);
+    if (stored === undefined) {
+      return [];
+    }
+    if (!isStoredRoomBanList(stored)) {
+      throw new Error("Stored room bans are invalid.");
+    }
+    return stored;
+  }
+
+  private async isResumeTokenBanned(resumeToken: string): Promise<boolean> {
+    const hash = await hashResumeToken(resumeToken);
+    return (await this.getRoomBans()).includes(hash);
+  }
+
+  private getInventoryStorageKey(clientId: string): string {
+    return `inventory:${clientId}`;
+  }
+
+  private sendInventoryState(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    inventory: PlayerInventory,
+  ): void {
+    const data: InventoryStateMessage = {
+      type: "inventory_state",
+      inventory,
+    };
+    socket.send(
+      JSON.stringify({
+        type: "message",
+        roomId: attachment.roomId,
+        clientId: "server",
+        data,
+      }),
+    );
+  }
+
+  private sendGameActionResult(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    message: string,
+  ): void {
+    socket.send(
+      JSON.stringify({
+        type: "message",
+        roomId: attachment.roomId,
+        clientId: "server",
+        data: { type: "game_action_result", message },
+      }),
+    );
+  }
+
+  private sendRoomError(
+    socket: WebSocket,
+    attachment: ConnectionAttachment,
+    message: string,
+  ): void {
+    socket.send(
+      JSON.stringify({
+        type: "message",
+        roomId: attachment.roomId,
+        clientId: "server",
+        data: { type: "room_error", message },
+      }),
+    );
+  }
+
+  private async isRoomActive(): Promise<boolean> {
+    const expiresAt = await this.ctx.storage.get<number>("expiresAt");
+    if (expiresAt === undefined) {
+      return false;
+    }
+
+    if (expiresAt <= Date.now() && this.getPlayerCount() === 0) {
+      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.deleteAlarm();
+      return false;
+    }
+
+    return true;
+  }
+
+  private async getGameSession(): Promise<NormalizedGameSession> {
+    const stored = await this.ctx.storage.get<unknown>("gameSession");
+    if (stored === undefined) {
+      const started = (await this.ctx.storage.get<boolean>("started")) === true;
+      return {
+        started,
+        players: [],
+        phase: started ? "active" : "lobby",
+        seed: 0,
+        rngState: 0,
+        progress: createInitialGameProgress(),
+        launchVotes: [],
+        launchResult: null,
+      };
+    }
+    if (!isStoredGameSession(stored)) {
+      throw new Error("Stored game session state is invalid.");
+    }
+    const seed = stored.seed ?? (stored.started ? generateSessionSeed() : 0);
+    const now = Date.now();
+    const players = stored.players.map((player): NormalizedGamePlayer => {
+      const health = player.health ?? SURVIVAL_CONFIG.maxHealth;
+      const stamina = player.stamina ?? SURVIVAL_CONFIG.maxStamina;
+      const respawnAt =
+        health > 0
+          ? null
+          : player.respawnAt ?? now + SURVIVAL_CONFIG.respawnDelayMs;
+      const nextHealthLossAt =
+        health > 0 && stamina === 0
+          ? player.nextHealthLossAt ??
+            now + SURVIVAL_CONFIG.exhaustionDamageIntervalMs
+          : null;
+      return {
+        ...player,
+        health,
+        stamina,
+        respawnAt,
+        nextHealthLossAt,
+      };
+    });
+    const normalized: NormalizedGameSession = {
+      ...stored,
+      players,
+      phase:
+        stored.phase ??
+        (stored.launchResult ? "finished" : stored.started ? "active" : "lobby"),
+      seed,
+      rngState: stored.rngState ?? seed,
+      progress: stored.progress ?? createInitialGameProgress(),
+      launchVotes: stored.launchVotes ?? [],
+      launchResult: stored.launchResult ?? null,
+    };
+    const playerSurvivalWasNormalized = stored.players.some(
+      (player, index) =>
+        player.health !== players[index].health ||
+        player.stamina !== players[index].stamina ||
+        player.respawnAt !== players[index].respawnAt ||
+        player.nextHealthLossAt !== players[index].nextHealthLossAt,
+    );
+    if (
+      stored.phase === undefined ||
+      stored.seed === undefined ||
+      stored.rngState === undefined ||
+      stored.progress === undefined ||
+      stored.launchVotes === undefined ||
+      stored.launchResult === undefined ||
+      playerSurvivalWasNormalized
+    ) {
+      await this.ctx.storage.put("gameSession", normalized);
+    }
+    return normalized;
+  }
+
+  private async isRoomStarted(): Promise<boolean> {
+    return (await this.getGameSession()).started;
+  }
+
+  private async touchRoom(): Promise<void> {
+    const expiresAt = Date.now() + ROOM_IDLE_TTL_MS;
+    await this.ctx.storage.put("expiresAt", expiresAt);
+    await this.scheduleNextAlarm(expiresAt);
+  }
+
+  private async scheduleNextAlarm(expiresAt: number): Promise<void> {
+    const session = await this.getGameSession();
+    const deadlines = session.started && session.phase === "active"
+      ? session.players.flatMap((player) => {
+          if (player.health === 0 && player.respawnAt !== null) {
+            return [player.respawnAt];
+          }
+          if (
+            player.health > 0 &&
+            player.stamina === 0 &&
+            player.nextHealthLossAt !== null
+          ) {
+            return [player.nextHealthLossAt];
+          }
+          return [];
+        })
+      : [];
+    await this.ctx.storage.setAlarm(Math.min(expiresAt, ...deadlines));
+  }
+
+  private async processSurvivalDeadlines(now: number): Promise<void> {
+    const session = await this.getGameSession();
+    if (!session.started || session.phase !== "active") {
+      return;
+    }
+
+    const locationId = DEFAULT_ISLAND_LOCATION_ID;
+    let locationDrops = await this.getLocationDrops();
+    let dropsChanged = false;
+    let playersChanged = false;
+    const inventoriesToClear: Array<{
+      clientId: string;
+      inventory: PlayerInventory;
+    }> = [];
+    const messages: string[] = [];
+    const players = session.players.map((player): NormalizedGamePlayer => {
+      if (player.health === 0 && player.respawnAt !== null && player.respawnAt <= now) {
+        playersChanged = true;
+        messages.push(`${player.name} has recovered and is back on their feet.`);
+        return {
+          ...player,
+          health: SURVIVAL_CONFIG.respawnHealth,
+          stamina: SURVIVAL_CONFIG.maxStamina,
+          nextHealthLossAt: null,
+          respawnAt: null,
+        };
+      }
+
+      if (
+        player.health <= 0 ||
+        player.stamina > 0 ||
+        player.nextHealthLossAt === null ||
+        player.nextHealthLossAt > now
+      ) {
+        return player;
+      }
+
+      const missedTicks =
+        Math.floor(
+          (now - player.nextHealthLossAt) /
+            SURVIVAL_CONFIG.exhaustionDamageIntervalMs,
+        ) + 1;
+      const ticksToDeath = Math.ceil(
+        player.health / SURVIVAL_CONFIG.exhaustionDamage,
+      );
+      const appliedTicks = Math.min(missedTicks, ticksToDeath);
+      const health = Math.max(
+        0,
+        player.health - appliedTicks * SURVIVAL_CONFIG.exhaustionDamage,
+      );
+      playersChanged = true;
+      if (health > 0) {
+        return {
+          ...player,
+          health,
+          nextHealthLossAt:
+            player.nextHealthLossAt +
+            appliedTicks * SURVIVAL_CONFIG.exhaustionDamageIntervalMs,
+        };
+      }
+
+      const deathAt =
+        player.nextHealthLossAt +
+        (appliedTicks - 1) * SURVIVAL_CONFIG.exhaustionDamageIntervalMs;
+      return {
+        ...player,
+        health: 0,
+        nextHealthLossAt: null,
+        respawnAt: deathAt + SURVIVAL_CONFIG.respawnDelayMs,
+      };
+    });
+
+    for (let index = 0; index < session.players.length; index += 1) {
+      const previous = session.players[index];
+      const next = players[index];
+      if (!previous || !next || previous.health === 0 || next.health !== 0) {
+        continue;
+      }
+
+      const inventory = await this.getPlayerInventory(previous.clientId);
+      for (const slot of inventory.slots) {
+        if (!slot) {
+          continue;
+        }
+        const nextDrops = addLocationDrops(
+          locationDrops,
+          {
+            locationId: previous.locationId ?? locationId,
+            itemId: slot.itemId,
+            quantity: slot.quantity,
+            droppedBy: previous.name,
+          },
+          MAX_DEATH_LOCATION_DROPS,
+        );
+        if (!nextDrops) {
+          throw new Error("The shared item piles are full; cannot drop a player's inventory.");
+        }
+        locationDrops = nextDrops;
+        dropsChanged = true;
+      }
+      inventoriesToClear.push({
+        clientId: previous.clientId,
+        inventory: {
+          revision: inventory.revision + 1,
+          slots: createInitialPlayerInventory().slots,
+        },
+      });
+      messages.push(`${previous.name} ran out of strength and dropped their pack.`);
+    }
+
+    if (!playersChanged) {
+      return;
+    }
+
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put("gameSession", {
+        ...session,
+        players,
+      } satisfies StoredGameSession);
+      if (dropsChanged) {
+        await transaction.put(LOCATION_DROPS_STORAGE_KEY, locationDrops);
+      }
+      for (const entry of inventoriesToClear) {
+        await transaction.put(
+          this.getInventoryStorageKey(entry.clientId),
+          entry.inventory,
+        );
+      }
+    });
+
+    for (const entry of inventoriesToClear) {
+      const socket = this.getSocketForClient(entry.clientId);
+      if (!socket) {
+        continue;
+      }
+      const attachment: unknown = socket.deserializeAttachment();
+      if (isConnectionAttachment(attachment)) {
+        this.sendInventoryState(socket, attachment, entry.inventory);
+      }
+    }
+
+    await this.broadcastRoomState();
+    const connectedPeer = this.ctx
+      .getWebSockets()
+      .find((socket) => socket.readyState === WebSocket.OPEN);
+    if (connectedPeer) {
+      const attachment: unknown = connectedPeer.deserializeAttachment();
+      if (isConnectionAttachment(attachment)) {
+        for (const message of messages) {
+          this.broadcastGameActionResult(attachment.roomId, message);
+        }
+      }
+    }
+  }
+
+  private getPlayerCount(): number {
+    return this.ctx
+      .getWebSockets()
+      .filter((socket) => socket.readyState === WebSocket.OPEN).length;
+  }
+
+  private getSocketForClient(clientId: string): WebSocket | null {
+    return (
+      this.ctx.getWebSockets().find((socket) => {
+        if (socket.readyState !== WebSocket.OPEN) {
+          return false;
+        }
+        const attachment: unknown = socket.deserializeAttachment();
+        return (
+          isConnectionAttachment(attachment) &&
+          attachment.clientId === clientId
+        );
+      }) ?? null
+    );
+  }
+
+  private getSocketForResumeToken(resumeToken: string): WebSocket | null {
+    return (
+      this.ctx.getWebSockets().find((socket) => {
+        if (socket.readyState !== WebSocket.OPEN) {
+          return false;
+        }
+        const attachment: unknown = socket.deserializeAttachment();
+        return (
+          isConnectionAttachment(attachment) &&
+          attachment.resumeToken === resumeToken
+        );
+      }) ?? null
+    );
+  }
+
+  private async getRoomState(): Promise<RoomState> {
+    const connectedPlayers: RoomPlayer[] = [];
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+
+      const attachment: unknown = socket.deserializeAttachment();
+      if (!isConnectionAttachment(attachment)) {
+        continue;
+      }
+
+      const normalizedName = normalizePlayerName(
+        attachment.name ?? DEFAULT_PLAYER_NAME,
+      );
+      connectedPlayers.push({
+        clientId: attachment.clientId,
+        name: normalizedName || DEFAULT_PLAYER_NAME,
+        avatar: isPlayerAvatar(attachment.avatar)
+          ? attachment.avatar
+          : DEFAULT_PLAYER_AVATAR,
+        skinTone: isPlayerSkinTone(attachment.skinTone)
+          ? attachment.skinTone
+          : DEFAULT_PLAYER_SKIN_TONE,
+        connected: true,
+      });
+    }
+
+    const session = await this.getGameSession();
+    const players =
+      session.started && session.players.length > 0
+        ? session.players.map((savedPlayer) => {
+            const connectedPlayer = connectedPlayers.find(
+              (player) => player.clientId === savedPlayer.clientId,
+            );
+            return {
+              clientId: savedPlayer.clientId,
+              name: connectedPlayer?.name ?? savedPlayer.name,
+              avatar: connectedPlayer?.avatar ?? savedPlayer.avatar,
+              skinTone: connectedPlayer?.skinTone ?? savedPlayer.skinTone,
+              connected: connectedPlayer !== undefined,
+              locationId: savedPlayer.locationId ?? DEFAULT_ISLAND_LOCATION_ID,
+              survival: {
+                health: savedPlayer.health,
+                stamina: savedPlayer.stamina,
+                respawnAt: savedPlayer.respawnAt,
+              },
+            };
+          })
+        : connectedPlayers;
+    for (const connectedPlayer of connectedPlayers) {
+      if (!players.some((player) => player.clientId === connectedPlayer.clientId)) {
+        players.push(connectedPlayer);
+      }
+    }
+
+    const previousHostId =
+      await this.ctx.storage.get<string>("hostClientId");
+    const previousHostIndex = players.findIndex(
+      (player) => player.clientId === previousHostId,
+    );
+    const previousHost = players[previousHostIndex];
+    const nextHostCandidates =
+      previousHostIndex >= 0
+        ? [
+            ...players.slice(previousHostIndex + 1),
+            ...players.slice(0, previousHostIndex),
+          ]
+        : players;
+    const hostClientId = previousHost?.connected
+      ? previousHost.clientId
+      : nextHostCandidates.find((player) => player.connected)?.clientId ?? null;
+
+    if (hostClientId !== previousHostId) {
+      if (hostClientId) {
+        await this.ctx.storage.put("hostClientId", hostClientId);
+      } else {
+        await this.ctx.storage.delete("hostClientId");
+      }
+    }
+
+    const boat = await this.getBoatState();
+    return {
+      players,
+      hostClientId,
+      started: session.started,
+      droppedItems: await this.getLocationDrops(),
+      boat,
+      chatMessages: await this.getChatMessages(),
+      voteKicks: await this.getVoteKickStates(players),
+      ...(session.started
+        ? {
+            game: {
+              phase: session.phase,
+              layoutSeed: session.seed,
+              progress: session.progress,
+              launchVotes: session.launchVotes,
+              launchReadiness: await this.getLaunchReadiness(session, boat),
+              ...(session.launchResult
+                ? { launchResult: session.launchResult }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  private async getLaunchReadiness(
+    session: NormalizedGameSession,
+    boat: BoatState,
+  ) {
+    let spareSupplies = 0;
+    for (const player of session.players) {
+      const inventory = await this.getPlayerInventory(player.clientId);
+      spareSupplies += Math.min(3, countInventoryItem(inventory, "rope"));
+      spareSupplies += Math.min(
+        4,
+        Math.floor(countInventoryItem(inventory, "plank") / 2),
+      );
+      spareSupplies += Math.min(2, countInventoryItem(inventory, "tar")) * 2;
+    }
+
+    const baseEscapeChance = calculateBoatAssessment(boat).escapeChance;
+    const supplyBonus = Math.min(10, spareSupplies);
+    const complicationPenalty = Math.min(
+      12,
+      session.progress.complications * 3,
+    );
+    const escapeChance = Math.max(
+      15,
+      Math.min(95, baseEscapeChance + supplyBonus - complicationPenalty),
+    );
+    const connectedPlayerIds = new Set(
+      session.players
+        .filter((player) => this.getSocketForClient(player.clientId) !== null)
+        .map((player) => player.clientId),
+    );
+
+    return {
+      canLaunch: Boolean(boat.components.hull),
+      baseEscapeChance,
+      supplyBonus,
+      complicationPenalty,
+      escapeChance,
+      readyVotes: session.launchVotes.filter((clientId) =>
+        connectedPlayerIds.has(clientId),
+      ).length,
+      requiredVotes: connectedPlayerIds.size,
+    };
+  }
+
+  private async broadcastRoomState(
+    exclude?: WebSocket,
+  ): Promise<void> {
+    const state = await this.getRoomState();
+    for (const peer of this.ctx.getWebSockets()) {
+      if (peer === exclude || peer.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+
+      const attachment: unknown = peer.deserializeAttachment();
+      if (!isConnectionAttachment(attachment)) {
+        continue;
+      }
+      const locationId =
+        state.players.find(
+          (player) => player.clientId === attachment.clientId,
+        )?.locationId ?? DEFAULT_ISLAND_LOCATION_ID;
+
+      peer.send(
+        JSON.stringify({
+          type: "state",
+          roomId: attachment.roomId,
+          playerCount: this.getPlayerCount(),
+          ...state,
+          actionCooldowns: await this.getActionCooldowns(
+            attachment.clientId,
+            locationId,
+          ),
+        }),
+      );
+    }
   }
 }
 
@@ -153,6 +3054,629 @@ function isClientMessage(value: unknown): value is ClientMessage {
   );
 }
 
+function isInventoryRequest(
+  value: unknown,
+): value is { type: "inventory_request" } {
+  return hasMessageType(value, "inventory_request");
+}
+
+function isTravelCommand(
+  value: unknown,
+): value is { type: "travel"; locationId: IslandLocationId } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    value.type === "travel" &&
+    "locationId" in value &&
+    isIslandLocationId(value.locationId)
+  );
+}
+
+function isInventoryMoveCommand(
+  value: unknown,
+): value is { type: "inventory_move"; fromSlot: number; toSlot: number } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    value.type === "inventory_move" &&
+    "fromSlot" in value &&
+    typeof value.fromSlot === "number" &&
+    Number.isInteger(value.fromSlot) &&
+    value.fromSlot >= 0 &&
+    value.fromSlot < INVENTORY_SLOT_COUNT &&
+    "toSlot" in value &&
+    typeof value.toSlot === "number" &&
+    Number.isInteger(value.toSlot) &&
+    value.toSlot >= 0 &&
+    value.toSlot < INVENTORY_SLOT_COUNT
+  );
+}
+
+function isInventoryDropCommand(
+  value: unknown,
+): value is { type: "inventory_drop"; slotIndex: number; quantity: number } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "inventory_drop") &&
+    "slotIndex" in value &&
+    typeof value.slotIndex === "number" &&
+    Number.isInteger(value.slotIndex) &&
+    value.slotIndex >= 0 &&
+    value.slotIndex < INVENTORY_SLOT_COUNT &&
+    "quantity" in value &&
+    typeof value.quantity === "number" &&
+    Number.isInteger(value.quantity) &&
+    value.quantity > 0 &&
+    value.quantity <= 99
+  );
+}
+
+function isInventoryConsumeCommand(
+  value: unknown,
+): value is { type: "inventory_consume"; slotIndex: number } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "inventory_consume") &&
+    "slotIndex" in value &&
+    typeof value.slotIndex === "number" &&
+    Number.isInteger(value.slotIndex) &&
+    value.slotIndex >= 0 &&
+    value.slotIndex < INVENTORY_SLOT_COUNT
+  );
+}
+
+function isLocationPickupCommand(
+  value: unknown,
+): value is { type: "location_pickup"; dropId: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "location_pickup") &&
+    "dropId" in value &&
+    typeof value.dropId === "string" &&
+    value.dropId.length > 0 &&
+    value.dropId.length <= 128
+  );
+}
+
+function isInventoryCraftCommand(
+  value: unknown,
+): value is { type: "inventory_craft"; recipeId: InventoryRecipeId } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "inventory_craft") &&
+    "recipeId" in value &&
+    isInventoryRecipeId(value.recipeId)
+  );
+}
+
+function isBoatInstallCommand(
+  value: unknown,
+): value is { type: "boat_install"; recipeId: BoatComponentRecipeId } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "boat_install") &&
+    "recipeId" in value &&
+    isBoatComponentRecipeId(value.recipeId)
+  );
+}
+
+function isBoatRemoveCommand(
+  value: unknown,
+): value is { type: "boat_remove"; category: BoatComponentCategory } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "boat_remove") &&
+    "category" in value &&
+    isBoatComponentCategory(value.category)
+  );
+}
+
+function isChatSendCommand(
+  value: unknown,
+): value is { type: "chat_send"; message: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, "chat_send") &&
+    "message" in value &&
+    typeof value.message === "string" &&
+    Array.from(value.message).length <= MAX_CHAT_MESSAGE_LENGTH
+  );
+}
+
+function isVoteKickCommand(
+  value: unknown,
+): value is { type: "vote_kick"; targetClientId: string } {
+  return hasTargetClientId(value, "vote_kick");
+}
+
+function isHostKickCommand(
+  value: unknown,
+): value is { type: "host_kick"; targetClientId: string } {
+  return hasTargetClientId(value, "host_kick");
+}
+
+function isHostBanCommand(
+  value: unknown,
+): value is { type: "host_ban"; targetClientId: string } {
+  return hasTargetClientId(value, "host_ban");
+}
+
+function hasTargetClientId(
+  value: unknown,
+  type: string,
+): value is { type: string; targetClientId: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasMessageType(value, type) &&
+    "targetClientId" in value &&
+    typeof value.targetClientId === "string" &&
+    value.targetClientId.length > 0 &&
+    value.targetClientId.length <= 128
+  );
+}
+
+function isStoredVoteKickCollection(
+  value: unknown,
+): value is Record<string, StoredVoteKick> {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    Object.keys(value).length > MAX_PLAYERS_PER_ROOM
+  ) {
+    return false;
+  }
+  return Object.entries(value).every(
+    ([targetClientId, vote]) =>
+      targetClientId.length > 0 &&
+      targetClientId.length <= 128 &&
+      isStoredVoteKick(vote) &&
+      vote.eligibleVoterClientIds.every(
+        (voterClientId) => voterClientId !== targetClientId,
+      ),
+  );
+}
+
+function isStoredVoteKick(value: unknown): value is StoredVoteKick {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "eligibleVoterClientIds" in value &&
+    "voterClientIds" in value
+  ) {
+    const eligibleVoterClientIds = value.eligibleVoterClientIds;
+    const voterClientIds = value.voterClientIds;
+    return (
+      isUniqueClientIdList(
+        eligibleVoterClientIds,
+        MAX_PLAYERS_PER_ROOM - 1,
+      ) &&
+      isUniqueClientIdList(voterClientIds, MAX_PLAYERS_PER_ROOM - 1) &&
+      voterClientIds.every((clientId) =>
+        eligibleVoterClientIds.includes(clientId),
+      )
+    );
+  }
+  return false;
+}
+
+function isUniqueClientIdList(
+  value: unknown,
+  maxLength: number,
+): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= maxLength &&
+    value.every(
+      (clientId) =>
+        typeof clientId === "string" &&
+        clientId.length > 0 &&
+        clientId.length <= 128,
+    ) &&
+    new Set(value).size === value.length
+  );
+}
+
+function isStoredRoomBanList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_ROOM_BANS &&
+    value.every(
+      (hash) =>
+        typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash),
+    )
+  );
+}
+
+function isChatMessageHistory(value: unknown): value is ChatMessage[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_CHAT_HISTORY_MESSAGES &&
+    value.every(isChatMessage)
+  );
+}
+
+function isChatTimestampList(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (timestamp) =>
+        typeof timestamp === "number" && Number.isSafeInteger(timestamp),
+    )
+  );
+}
+
+function hasMessageType(value: unknown, type: string): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    value.type === type
+  );
+}
+
+function getRemainingCooldown(
+  readyAt: number | undefined,
+  durationMs: number,
+): number {
+  if (readyAt === undefined) {
+    return 0;
+  }
+  if (!Number.isSafeInteger(readyAt)) {
+    throw new Error("Stored action cooldown is invalid.");
+  }
+  return Math.max(0, Math.min(durationMs, readyAt - Date.now()));
+}
+
+interface WeightedLoot {
+  itemId: InventoryItemId;
+  weight: number;
+}
+
+const SEARCH_COMPLICATIONS = [
+  "A sudden squall roughens the open water, lowering the crew's launch estimate.",
+  "A steep scramble costs the crew time; conditions offshore grow less forgiving.",
+  "The tide surges through the camp, making the next launch more difficult.",
+  "A gust scatters the supply pile, and the crew's launch estimate drops.",
+];
+
+function createInitialGameProgress(): GameProgress {
+  return {
+    actionsTaken: 0,
+    searches: 0,
+    fishingTrips: 0,
+    itemsFound: 0,
+    complications: 0,
+    visitedLocationIds: [DEFAULT_ISLAND_LOCATION_ID],
+  };
+}
+
+function recordGameAction(
+  progress: GameProgress,
+  locationId: IslandLocationId,
+  details: {
+    searches?: number;
+    fishingTrips?: number;
+    itemsFound?: number;
+    complication?: boolean;
+  } = {},
+): GameProgress {
+  return {
+    actionsTaken: progress.actionsTaken + 1,
+    searches: progress.searches + (details.searches ?? 0),
+    fishingTrips: progress.fishingTrips + (details.fishingTrips ?? 0),
+    itemsFound: progress.itemsFound + (details.itemsFound ?? 0),
+    complications:
+      progress.complications + (details.complication ? 1 : 0),
+    visitedLocationIds: progress.visitedLocationIds.includes(locationId)
+      ? progress.visitedLocationIds
+      : [...progress.visitedLocationIds, locationId],
+  };
+}
+
+function generateSessionSeed(): number {
+  const seed = crypto.getRandomValues(new Uint32Array(1))[0] ?? 1;
+  return seed || 1;
+}
+
+function generateNextSessionSeed(previousSeed: number): number {
+  const seed = generateSessionSeed();
+  if (seed !== previousSeed) {
+    return seed;
+  }
+  return seed === 0xffff_ffff ? 1 : seed + 1;
+}
+
+function createSessionRandom(initialState: number): {
+  next: () => number;
+  readonly state: number;
+} {
+  let state = initialState >>> 0;
+  return {
+    next: () => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      return state / 4_294_967_296;
+    },
+    get state() {
+      return state;
+    },
+  };
+}
+
+function rollSearchComplication(random: () => number): string | null {
+  if (random() >= 0.1) {
+    return null;
+  }
+  const index = Math.floor(random() * SEARCH_COMPLICATIONS.length);
+  return SEARCH_COMPLICATIONS[index] ?? SEARCH_COMPLICATIONS[0] ?? null;
+}
+
+const LOCATION_SEARCH_LOOT: Record<IslandLocationId, readonly WeightedLoot[]> = {
+  "northwestern-lookout": [
+    { itemId: "stone", weight: 3 },
+    { itemId: "shell", weight: 2 },
+    { itemId: "driftwood", weight: 1 },
+    { itemId: "compass", weight: 0.08 },
+  ],
+  "fern-ridge": [
+    { itemId: "stick", weight: 4 },
+    { itemId: "vine", weight: 3 },
+    { itemId: "stone", weight: 1 },
+    { itemId: "bamboo", weight: 1 },
+  ],
+  "cloud-canopy": [
+    { itemId: "stick", weight: 3 },
+    { itemId: "vine", weight: 2 },
+    { itemId: "coconut", weight: 1 },
+    { itemId: "palm_frond", weight: 1 },
+  ],
+  "eagle-crag": [
+    { itemId: "stone", weight: 5 },
+    { itemId: "shell", weight: 2 },
+    { itemId: "tideglass", weight: 0.2 },
+    { itemId: "scrap_metal", weight: 0.1 },
+  ],
+  "misty-ridge": [
+    { itemId: "vine", weight: 4 },
+    { itemId: "stick", weight: 2 },
+    { itemId: "stone", weight: 1 },
+  ],
+  westwood: [
+    { itemId: "stick", weight: 5 },
+    { itemId: "vine", weight: 3 },
+    { itemId: "palm_wood", weight: 2 },
+    { itemId: "resin", weight: 1 },
+  ],
+  "palm-grove": [
+    { itemId: "coconut", weight: 4 },
+    { itemId: "vine", weight: 2 },
+    { itemId: "stick", weight: 1 },
+    { itemId: "palm_frond", weight: 2 },
+  ],
+  "orchid-meadow": [
+    { itemId: "vine", weight: 4 },
+    { itemId: "stick", weight: 2 },
+    { itemId: "resin", weight: 0.5 },
+  ],
+  "highland-lookout": [
+    { itemId: "stone", weight: 5 },
+    { itemId: "stick", weight: 1 },
+    { itemId: "tideglass", weight: 0.15 },
+    { itemId: "compass", weight: 0.1 },
+  ],
+  "sunstone-arch": [
+    { itemId: "stone", weight: 5 },
+    { itemId: "tideglass", weight: 0.35 },
+    { itemId: "scrap_metal", weight: 0.1 },
+  ],
+  "eastern-grove": [
+    { itemId: "vine", weight: 3 },
+    { itemId: "stick", weight: 2 },
+    { itemId: "coconut", weight: 2 },
+    { itemId: "bamboo", weight: 1 },
+  ],
+  "western-tidepool": [
+    { itemId: "shell", weight: 5 },
+    { itemId: "fish", weight: 1 },
+    { itemId: "driftwood", weight: 1 },
+    { itemId: "sailcloth", weight: 0.2 },
+  ],
+  "river-crossing": [
+    { itemId: "fish", weight: 3 },
+    { itemId: "stone", weight: 3 },
+    { itemId: "vine", weight: 1 },
+  ],
+  "freshwater-spring": [
+    { itemId: "fish", weight: 4 },
+    { itemId: "vine", weight: 1 },
+    { itemId: "stone", weight: 1 },
+  ],
+  "jungle-clearing": [
+    { itemId: "vine", weight: 4 },
+    { itemId: "stick", weight: 3 },
+    { itemId: "coconut", weight: 1 },
+    { itemId: "bamboo", weight: 1 },
+    { itemId: "resin", weight: 0.5 },
+  ],
+  "basalt-garden": [
+    { itemId: "stone", weight: 6 },
+    { itemId: "tideglass", weight: 0.5 },
+  ],
+  "tide-caves": [
+    { itemId: "stone", weight: 4 },
+    { itemId: "shell", weight: 2 },
+    { itemId: "tideglass", weight: 1 },
+    { itemId: "stormheart", weight: 0.08 },
+    { itemId: "scrap_metal", weight: 0.3 },
+    { itemId: "propeller", weight: 0.03 },
+  ],
+  "wreck-shore": [
+    { itemId: "shell", weight: 4 },
+    { itemId: "driftwood", weight: 4 },
+    { itemId: "coconut", weight: 1 },
+    { itemId: "plank", weight: 0.8 },
+    { itemId: "sailcloth", weight: 0.5 },
+    { itemId: "scrap_metal", weight: 0.3 },
+    { itemId: "tar", weight: 0.2 },
+    { itemId: "rudder", weight: 0.08 },
+    { itemId: "keel", weight: 0.04 },
+    { itemId: "motor", weight: 0.01 },
+  ],
+  "driftwood-cove": [
+    { itemId: "driftwood", weight: 5 },
+    { itemId: "shell", weight: 2 },
+    { itemId: "coconut", weight: 1 },
+    { itemId: "palm_wood", weight: 2 },
+    { itemId: "plank", weight: 0.6 },
+  ],
+  "waterfall-foot": [
+    { itemId: "fish", weight: 3 },
+    { itemId: "vine", weight: 2 },
+    { itemId: "stick", weight: 1 },
+    { itemId: "stone", weight: 1 },
+    { itemId: "bamboo", weight: 0.8 },
+  ],
+  shellstrand: [
+    { itemId: "shell", weight: 6 },
+    { itemId: "driftwood", weight: 2 },
+    { itemId: "coconut", weight: 1 },
+  ],
+  "southern-cove": [
+    { itemId: "shell", weight: 3 },
+    { itemId: "driftwood", weight: 2 },
+    { itemId: "fish", weight: 1 },
+    { itemId: "coconut", weight: 1 },
+    { itemId: "oar", weight: 0.25 },
+    { itemId: "sailcloth", weight: 0.1 },
+  ],
+  "southwest-cliffs": [
+    { itemId: "stone", weight: 4 },
+    { itemId: "shell", weight: 2 },
+    { itemId: "driftwood", weight: 1 },
+    { itemId: "scrap_metal", weight: 0.1 },
+  ],
+  "southern-lagoon": [
+    { itemId: "fish", weight: 4 },
+    { itemId: "vine", weight: 1 },
+    { itemId: "coconut", weight: 1 },
+  ],
+  "southeast-bluffs": [
+    { itemId: "stone", weight: 4 },
+    { itemId: "shell", weight: 1 },
+    { itemId: "tideglass", weight: 0.15 },
+    { itemId: "compass", weight: 0.08 },
+  ],
+};
+
+function rollSearchLoot(
+  locationId: IslandLocationId,
+  random: () => number,
+): { itemId: InventoryItemId; quantity: number } {
+  const options = LOCATION_SEARCH_LOOT[locationId];
+  if (options.length === 0) {
+    throw new Error(`No search loot is configured for ${locationId}.`);
+  }
+  return rollWeightedLoot(options, 3, random);
+}
+
+function rollFishingLoot(
+  random: () => number,
+): { itemId: InventoryItemId; quantity: number } {
+  return rollWeightedLoot(
+    [
+      { itemId: "fish", weight: 8 },
+      { itemId: "shell", weight: 2 },
+      { itemId: "driftwood", weight: 1 },
+      { itemId: "tideglass", weight: 0.15 },
+    ],
+    2,
+    random,
+  );
+}
+
+function rollWeightedLoot(
+  options: readonly WeightedLoot[],
+  maxCommonQuantity: number,
+  random: () => number,
+): { itemId: InventoryItemId; quantity: number } {
+  const totalWeight = options.reduce((total, option) => total + option.weight, 0);
+  let choice = random() * totalWeight;
+  let selected = options[options.length - 1];
+  for (const option of options) {
+    choice -= option.weight;
+    if (choice < 0) {
+      selected = option;
+      break;
+    }
+  }
+  if (!selected) {
+    throw new Error("A loot table must contain at least one item.");
+  }
+
+  const quantity =
+    INVENTORY_ITEMS[selected.itemId].rarity === "common"
+      ? 1 + Math.floor(random() * maxCommonQuantity)
+      : 1;
+  return { itemId: selected.itemId, quantity };
+}
+
+function addLocationDrops(
+  drops: readonly LocationItemDrop[],
+  incoming: Omit<LocationItemDrop, "dropId">,
+  maxDrops = MAX_LOCATION_DROPS,
+): LocationItemDrop[] | null {
+  const nextDrops = [...drops];
+  let remaining = incoming.quantity;
+
+  for (
+    let index = 0;
+    index < nextDrops.length && remaining > 0;
+    index += 1
+  ) {
+    const drop = nextDrops[index];
+    if (
+      !drop ||
+      drop.locationId !== incoming.locationId ||
+      drop.itemId !== incoming.itemId ||
+      drop.droppedBy !== incoming.droppedBy
+    ) {
+      continue;
+    }
+
+    const added = Math.min(99 - drop.quantity, remaining);
+    if (added > 0) {
+      nextDrops[index] = { ...drop, quantity: drop.quantity + added };
+      remaining -= added;
+    }
+  }
+
+  while (remaining > 0) {
+    if (nextDrops.length >= maxDrops) {
+      return null;
+    }
+    const quantity = Math.min(99, remaining);
+    nextDrops.push({
+      dropId: crypto.randomUUID(),
+      ...incoming,
+      quantity,
+    });
+    remaining -= quantity;
+  }
+
+  return nextDrops;
+}
+
 function isConnectionAttachment(
   value: unknown,
 ): value is ConnectionAttachment {
@@ -162,6 +3686,272 @@ function isConnectionAttachment(
     "clientId" in value &&
     typeof value.clientId === "string" &&
     "roomId" in value &&
-    typeof value.roomId === "string"
+    typeof value.roomId === "string" &&
+    (!("resumeToken" in value) || isRoomResumeToken(value.resumeToken)) &&
+    (!("name" in value) || typeof value.name === "string") &&
+    (!("avatar" in value) || typeof value.avatar === "string") &&
+    (!("skinTone" in value) || typeof value.skinTone === "string")
   );
+}
+
+function getNextConnectedPlayerId(
+  players: RoomPlayer[],
+  currentClientId: string,
+): string | null {
+  const currentIndex = players.findIndex(
+    (player) => player.clientId === currentClientId,
+  );
+  const candidates =
+    currentIndex >= 0
+      ? [
+          ...players.slice(currentIndex + 1),
+          ...players.slice(0, currentIndex),
+        ]
+      : players;
+  return (
+    candidates.find(
+      (player) => player.connected && player.clientId !== currentClientId,
+    )?.clientId ?? null
+  );
+}
+
+function sameStringLists(left: string[], right: string[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  );
+}
+
+async function hashResumeToken(resumeToken: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(resumeToken),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+function isStoredGameSession(value: unknown): value is StoredGameSession {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("started" in value) ||
+    typeof value.started !== "boolean" ||
+    !("players" in value) ||
+    !Array.isArray(value.players) ||
+    value.players.length > MAX_PLAYERS_PER_ROOM ||
+    !value.players.every(isStoredGamePlayer)
+  ) {
+    return false;
+  }
+
+  if (
+    ("phase" in value &&
+      value.phase !== "lobby" &&
+      value.phase !== "active" &&
+      value.phase !== "finished") ||
+    ("seed" in value &&
+      (typeof value.seed !== "number" ||
+        !Number.isSafeInteger(value.seed) ||
+        value.seed < 0 ||
+        value.seed > 0xffff_ffff)) ||
+    ("rngState" in value &&
+      (typeof value.rngState !== "number" ||
+        !Number.isSafeInteger(value.rngState) ||
+        value.rngState < 0 ||
+        value.rngState > 0xffff_ffff)) ||
+    ("progress" in value && !isGameProgress(value.progress)) ||
+    ("launchVotes" in value &&
+      (!Array.isArray(value.launchVotes) ||
+        !value.launchVotes.every(
+          (clientId) => typeof clientId === "string" && clientId.length > 0,
+        ) ||
+        new Set(value.launchVotes).size !== value.launchVotes.length)) ||
+    ("launchResult" in value &&
+      value.launchResult !== null &&
+      !isLaunchResult(value.launchResult))
+  ) {
+    return false;
+  }
+
+  const playerIds = new Set(
+    value.players.map((player) => player.clientId),
+  );
+  const launchVotes =
+    "launchVotes" in value && Array.isArray(value.launchVotes)
+      ? value.launchVotes
+      : [];
+  if (launchVotes.some((clientId) => !playerIds.has(clientId))) {
+    return false;
+  }
+
+  if (
+    "phase" in value &&
+    ((value.phase === "finished" &&
+      (!("launchResult" in value) ||
+        value.launchResult === null ||
+        value.launchResult === undefined)) ||
+      (value.phase !== "finished" &&
+        "launchResult" in value &&
+        value.launchResult !== null &&
+        value.launchResult !== undefined))
+  ) {
+    return false;
+  }
+
+  return (
+    playerIds.size === value.players.length &&
+    new Set(
+      value.players.flatMap((player) =>
+        player.resumeToken ? [player.resumeToken] : [],
+      ),
+    ).size === value.players.filter((player) => player.resumeToken).length
+  );
+}
+
+function isStoredGamePlayer(value: unknown): value is StoredGamePlayer {
+  return (
+    isPlayerProfile(value) &&
+    "clientId" in value &&
+    typeof value.clientId === "string" &&
+    value.clientId.length > 0 &&
+    (!("resumeToken" in value) ||
+      value.resumeToken === undefined ||
+      isRoomResumeToken(value.resumeToken)) &&
+    (!("locationId" in value) || isIslandLocationId(value.locationId)) &&
+    (!("health" in value) ||
+      value.health === undefined ||
+      (typeof value.health === "number" &&
+        Number.isInteger(value.health) &&
+        value.health >= 0 &&
+        value.health <= SURVIVAL_CONFIG.maxHealth)) &&
+    (!("stamina" in value) ||
+      value.stamina === undefined ||
+      (typeof value.stamina === "number" &&
+        Number.isInteger(value.stamina) &&
+        value.stamina >= 0 &&
+        value.stamina <= SURVIVAL_CONFIG.maxStamina)) &&
+    (!("nextHealthLossAt" in value) ||
+      value.nextHealthLossAt === undefined ||
+      value.nextHealthLossAt === null ||
+      (typeof value.nextHealthLossAt === "number" &&
+        Number.isSafeInteger(value.nextHealthLossAt) &&
+        value.nextHealthLossAt >= 0)) &&
+    (!("respawnAt" in value) ||
+      value.respawnAt === undefined ||
+      value.respawnAt === null ||
+      (typeof value.respawnAt === "number" &&
+        Number.isSafeInteger(value.respawnAt) &&
+        value.respawnAt >= 0))
+  );
+}
+
+function isStartCommand(value: unknown): value is { type: "start" } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    value.type === "start"
+  );
+}
+
+function isLaunchVoteCommand(value: unknown): value is { type: "launch_vote" } {
+  return hasMessageType(value, "launch_vote");
+}
+
+function isRematchCommand(value: unknown): value is { type: "rematch" } {
+  return hasMessageType(value, "rematch");
+}
+
+function isProfileCommand(
+  value: unknown,
+): value is { type: "profile"; profile: IncomingPlayerProfile } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    value.type === "profile" &&
+    "profile" in value &&
+    typeof value.profile === "object" &&
+    value.profile !== null &&
+    "name" in value.profile &&
+    typeof value.profile.name === "string" &&
+    "avatar" in value.profile &&
+    typeof value.profile.avatar === "string" &&
+    isPlayerAvatar(value.profile.avatar) &&
+    (!("skinTone" in value.profile) ||
+      (typeof value.profile.skinTone === "string" &&
+        isPlayerSkinTone(value.profile.skinTone)))
+  );
+}
+
+function getConnectionProfile(url: URL): PlayerProfile | null {
+  const name = url.searchParams.get("name");
+  const avatar = url.searchParams.get("avatar");
+  const skinTone = url.searchParams.get("skinTone");
+  if (name === null && avatar === null && skinTone === null) {
+    return {
+      name: DEFAULT_PLAYER_NAME,
+      avatar: DEFAULT_PLAYER_AVATAR,
+      skinTone: DEFAULT_PLAYER_SKIN_TONE,
+    };
+  }
+
+  if (
+    name === null ||
+    !isPlayerAvatar(avatar) ||
+    (skinTone !== null && !isPlayerSkinTone(skinTone))
+  ) {
+    return null;
+  }
+
+  const normalizedName = normalizePlayerName(name);
+  return normalizedName
+    ? {
+        name: normalizedName,
+        avatar,
+        skinTone: skinTone ?? DEFAULT_PLAYER_SKIN_TONE,
+      }
+    : null;
+}
+
+function generateRoomCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(ROOM_CODE_LENGTH));
+  return Array.from(
+    bytes,
+    (byte) => ROOM_CODE_ALPHABET[byte % ROOM_CODE_ALPHABET.length],
+  ).join("");
+}
+
+function getRateLimitKey(request: Request): string {
+  return request.headers.get("CF-Connecting-IP") ?? "local";
+}
+
+function jsonResponse(
+  body: Record<string, string>,
+  status = 200,
+  additionalHeaders: Record<string, string> = {},
+): Response {
+  return Response.json(body, {
+    status,
+    headers: {
+      ...CORS_HEADERS,
+      "Cache-Control": "no-store",
+      ...additionalHeaders,
+    },
+  });
+}
+
+function withCors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(CORS_HEADERS)) {
+    headers.set(name, value);
+  }
+  headers.set("Cache-Control", "no-store");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }

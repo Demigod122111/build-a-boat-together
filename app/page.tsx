@@ -1,3 +1,9 @@
+import { Suspense } from "react";
+import {
+  MAX_PLAYERS_PER_ROOM,
+  MIN_PLAYERS_TO_START,
+} from "@/lib/room-config";
+import RoomActions from "./room-actions";
 import styles from "./page.module.css";
 
 const steps = [
@@ -12,7 +18,7 @@ const steps = [
     number: "02",
     title: "Build one shared boat",
     description:
-      "Use what you find to improve the hull, steering, and propulsion. Every part changes your odds.",
+      "Craft stronger hull, steering, propulsion, and safety parts to improve your escape odds.",
     icon: "build",
   },
   {
@@ -166,11 +172,11 @@ export default function Home() {
           <nav className={styles.navigation} aria-label="Main navigation">
             <a href="#the-game">The game</a>
             <a href="#how-it-works">How to play</a>
-            <a href="#your-crew">Game format</a>
+            <a href="#rooms">Join a room</a>
           </nav>
 
-          <a className={styles.headerCta} href="#how-it-works">
-            How to play <ArrowIcon />
+          <a className={styles.headerCta} href="#rooms">
+            Create a room <ArrowIcon />
           </a>
         </header>
 
@@ -191,15 +197,17 @@ export default function Home() {
               is ready to launch.
             </p>
             <div className={styles.heroActions}>
-              <a className={styles.primaryButton} href="#how-it-works">
-                How to play <ArrowIcon />
+              <a className={styles.primaryButton} href="#rooms">
+                Create a room <ArrowIcon />
               </a>
-              <a className={styles.textButton} href="#the-game">
-                The game loop
+              <a className={styles.textButton} href="#rooms">
+                Join with a code
               </a>
             </div>
             <p className={styles.gameMeta}>
-              <span>2–3 PLAYERS</span>
+              <span>
+                {MIN_PLAYERS_TO_START}–{MAX_PLAYERS_PER_ROOM} PLAYERS
+              </span>
               <span aria-hidden="true">/</span>
               <span>15–25 MIN</span>
               <span aria-hidden="true">/</span>
@@ -214,6 +222,10 @@ export default function Home() {
             </span>
           </div>
         </section>
+
+        <Suspense fallback={null}>
+          <RoomActions />
+        </Suspense>
 
         <div className={styles.ticker} aria-label="Scavenge, build, launch, escape together">
           <span>SCAVENGE</span>
@@ -306,7 +318,9 @@ export default function Home() {
             <p className={styles.boardLabel}>YOUR SESSION</p>
             <div className={styles.crewStats}>
               <div className={styles.crewStat}>
-                <strong>2–3</strong>
+                <strong>
+                  {MIN_PLAYERS_TO_START}–{MAX_PLAYERS_PER_ROOM}
+                </strong>
                 <span>PLAYERS</span>
               </div>
               <div className={styles.crewStat}>

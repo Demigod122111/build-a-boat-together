@@ -13,6 +13,7 @@
     "worker:check": "wrangler types && tsc -p worker/tsconfig.json"
   },
   "dependencies": {
+    "framer-motion": "^15.0.3",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"

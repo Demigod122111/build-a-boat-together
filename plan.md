@@ -22,17 +22,18 @@ A short, cooperative browser game for two or three people. Players wake up stran
 ## Core session loop
 
 1. **Create or join:** One player creates a room and shares its link/code. The host starts when two or three players are ready.
-2. **Explore:** Players choose island locations or activities to search. Each action takes a small amount of shared in-game time and may yield materials, a useful part, or a complication.
-3. **Coordinate:** The group decides whether to spend time gathering essentials, searching for a motor or other special parts, or improving the boat.
-4. **Build:** Players combine collected resources and discovered parts into boat components. The shared boat display updates as construction progresses.
-5. **Launch:** The crew chooses when to leave. A launch resolution uses the assembled boat's properties and any remaining supplies to determine the shared outcome.
-6. **Wrap up:** Show a short escape or shipwreck ending, summarize the crew's choices, and offer a quick rematch with a new island layout.
+2. **Survive the wreck:** On start, show a brief, skippable ship-to-shore introduction; vary its narration by round.
+3. **Explore:** Players choose island locations or activities to search. Each action takes a small amount of shared in-game time and may yield materials, a useful part, or a complication.
+4. **Coordinate:** The group decides whether to spend time gathering essentials, searching for a motor or other special parts, or improving the boat.
+5. **Build:** Players combine collected resources and discovered parts into boat components. The shared boat display updates as construction progresses.
+6. **Launch:** The crew chooses when to leave. A launch resolution uses the assembled boat's properties and any remaining supplies to determine the shared outcome.
+7. **Wrap up:** Show a short escape or shipwreck ending, summarize the crew's choices, and offer a quick rematch with a new island layout.
 
-Keep the loop focused: no hunger meters, combat, crafting trees, or long-term progression in the first version.
+Keep the loop focused: no hunger meters, combat, or long-term progression. Short crafting chains should feed directly into boat construction.
 
 ## Boat building and escape odds
 
-Treat boat quality as a consequence of the parts players chose, rather than assigning a fixed percentage to named boat recipes. A quick raft should be achievable with common materials and have a real but risky chance; stronger hull construction, steering, and propulsion should each improve the crew's odds. A motor should be valuable but not mandatory.
+Treat boat quality as a consequence of the parts players chose, rather than assigning a fixed percentage to named boat recipes. A quick raft should be achievable with common materials and have a real but risky chance; stronger hull construction, steering, and propulsion should each improve the crew's odds. Safety equipment adds a separate bonus to the crew's escape chance.
 
 For the MVP:
 
@@ -45,9 +46,10 @@ For the MVP:
 ## MVP content
 
 - One compact island map with a few searchable locations.
-- A small resource set (for example, wood, rope, and cloth) and a handful of special finds (such as a motor, sail, or navigation item).
+- A focused starting catalog of about 30 materials and boat parts, expandable in later passes while keeping the short escape loop readable.
 - A short, authored set of search results and complications, selected from a shuffled pool to make rematches vary.
-- Three broad boat improvement categories: hull, steering, and propulsion.
+- Four boat improvement categories: hull, steering, propulsion, and safety.
+- Craftable intermediate parts that connect resource gathering to stronger boat upgrades.
 - A lobby, ready/start flow, shared game state, launch screen, and ending/rematch flow.
 - Minimal art: island/isometric-style or flat 2D scene, clear icons, simple character markers, and lightweight animations.
 - No accounts or persistent player profiles for the first release; use temporary room/player identities.
@@ -65,7 +67,7 @@ For the MVP:
 
 ### Current starting point
 
-The repository is a Next.js starter with no game, multiplayer, or persistence code yet. Keep the first implementation small and introduce dependencies only when the hosting spike confirms the architecture.
+The repository now has a Next.js game client and a Cloudflare Worker with one Durable Object per room, using the WebSocket Hibernation API. The playable loop includes private reconnectable inventories, island exploration, crafting, shared boat building, a crew launch vote, shared endings, and seeded rematches. Cloud deployment and repeated playtests remain outstanding.
 
 ### Client and game logic
 
@@ -75,11 +77,9 @@ The repository is a Next.js starter with no game, multiplayer, or persistence co
 - Validate every client action against the current phase, room membership, and available resources.
 - Use a seeded or recorded random source for each session so outcomes can be reproduced during debugging.
 
-### Multiplayer and Cloudflare decision (early technical spike)
+### Multiplayer and Cloudflare decision
 
-The intended hosting platform is Cloudflare, and Socket.IO is the preferred room/realtime approach. Before building gameplay, prove that the chosen Socket.IO server and transport can run reliably in the selected Cloudflare deployment model, including room ownership, WebSocket upgrades, reconnects, and local development.
-
-Cloudflare Workers do not behave like a conventional always-running Node.js server. Evaluate a Durable Object per room for authoritative state and WebSocket coordination. Use Socket.IO only if a supported deployment path and its operational constraints are verified; otherwise choose the smallest compatible alternative (for example, native WebSockets with Durable Objects) or host the realtime service separately. Record the decision and update this plan before committing to the multiplayer implementation.
+Cloudflare Workers do not behave like a conventional always-running Node.js server. The game uses native WebSockets and one Durable Object per room for authoritative state and reconnects. Verify the deployed Worker and Hibernation API behavior on Cloudflare before launch; do not migrate to Socket.IO unless a concrete need justifies it.
 
 The Next.js app's Cloudflare deployment path must also be checked against the installed Next.js version and current adapter support. Keep the website and realtime service as separate deployable pieces if that makes the runtime boundaries clearer.
 
@@ -96,27 +96,27 @@ The Next.js app's Cloudflare deployment path must also be checked against the in
 
 ### 1. Decide and de-risk
 
-- Confirm the game name and whether the first version is strictly private invite-only.
-- Prototype Next.js deployment and one room with two browser clients on Cloudflare.
-- Verify the Socket.IO/runtime compatibility question, reconnection behavior, and the local development workflow.
-- Choose room storage, deployment boundaries, and a custom-domain/subdomain layout.
+- The game is named Zōsenshiyō and rooms are private/invite-only.
+- The realtime service uses a Cloudflare Worker and a Durable Object per room; local development and reconnect behavior are implemented.
+- Deploy the app and room Worker to Cloudflare and verify two- and three-player behavior there.
+- Choose the production domain and app/realtime routing before public release.
 
 **Exit check:** Two clients can create/join a room, receive the same server-owned state, and reconnect after a temporary network drop on the intended hosting setup.
 
 ### 2. Playable vertical slice
 
-- Replace the starter landing page with a small game shell and lobby.
-- Implement room creation/joining, ready/start, a single island search action, a shared inventory, and one build action.
-- Implement launch resolution and basic win/fail endings.
-- Test the full loop with two clients before adding more content.
+- The landing page, room flow, island exploration, inventory, crafting, and shared boat building are implemented.
+- Launch voting, visible escape odds, server-owned outcomes, ending summaries, and rematches are implemented.
+- A local two-client integration flow verifies start, boat installation, unanimous launch, shared result, reconnect after finish, and rematch reset.
+- Exercise the full loop repeatedly with new players and tune session length and odds.
 
 **Exit check:** A pair can finish a complete session without manual server intervention.
 
 ### 3. MVP content and polish
 
-- Add remaining resources, locations, boat components, short event text, and rematch support.
 - Tune session length and escape odds through repeated playtests, especially with couples unfamiliar with the rules.
-- Improve mobile layout, accessibility, loading/error states, reconnect messaging, and restrained visual/audio feedback.
+- Continue improving mobile layout, accessibility, loading/error states, and reconnect messaging.
+- Procedural no-vocal island soundscapes, action effects, and saved per-player toggles and independent volume controls are implemented.
 - Add lightweight analytics only if needed to answer specific playtest questions; avoid collecting personal data by default.
 
 **Exit check:** New players understand the choices, complete a session in the target time, and can invite a partner without assistance.
@@ -130,7 +130,7 @@ The Next.js app's Cloudflare deployment path must also be checked against the in
 
 ## Risks and open decisions
 
-- **Socket.IO on Cloudflare:** Resolve this before investing in gameplay networking; do not assume a traditional Node server can be deployed directly to Workers.
+- **Cloudflare deployment:** The local Worker and Durable Object flow is implemented; verify Hibernation WebSockets, reconnect, and rate limits on the deployed service.
 - **Next.js adapter compatibility:** Confirm current support for the installed Next.js version before choosing Cloudflare Pages/Workers deployment details.
 - **Randomness and fairness:** Make escape odds visible and legible, keep component contributions understandable, and tune values through playtests.
 - **Session pacing:** Shared timers or action points can create pressure but may make a casual couple's game stressful. Start without a harsh real-time countdown; use a small shared action budget or event-driven pressure only if testing supports it.
@@ -138,6 +138,6 @@ The Next.js app's Cloudflare deployment path must also be checked against the in
 - **Room privacy:** Prefer hard-to-guess room identifiers, validate membership server-side, and avoid publishing active rooms in a directory.
 - **Domain:** Domain purchase is optional until a deployable prototype exists. Pick a memorable main domain, then use a dedicated subdomain for the game.
 
-## First implementation milestone
+## Next implementation milestone
 
-Build the deployment spike first: deploy the smallest possible Next.js page and a two-client room prototype to the intended Cloudflare setup. Once the runtime, WebSocket approach, and reconnect behavior are proven, proceed to the playable vertical slice.
+Deploy the existing Next.js app and room Worker to the intended Cloudflare setup. Verify the complete two- and three-player loop across devices, including launch resolution, refresh/reconnect after the ending, and rematch state reset, before public release.

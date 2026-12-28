@@ -4398,13 +4398,10 @@
     gap: 4px;
   }
 
-  .dockButtons > .locationActionToggle:first-child {
-    flex: 1 1 auto;
-    justify-content: center;
-  }
-
+  .dockButtons > .locationActionToggle:first-child,
   .dockButtons > .boatToggle {
-    flex: 0 0 auto;
+    flex: 1 1 0;
+    justify-content: center;
   }
 
   .dockButtonLabel,

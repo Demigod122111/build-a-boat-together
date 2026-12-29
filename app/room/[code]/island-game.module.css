@@ -737,6 +737,7 @@
   border: 1px solid rgb(24 58 54 / 18%);
   border-radius: 9px 9px 9px 2px;
   background: #fffdf6;
+  touch-action: pan-y;
 }
 
 .chatMessage[data-own="true"] {
@@ -772,9 +773,100 @@
   white-space: pre-wrap;
 }
 
+.chatQuotedMessage {
+  margin-bottom: 5px;
+  padding: 4px 6px;
+  border-left: 2px solid var(--game-teal);
+  border-radius: 4px;
+  background: rgb(24 58 54 / 7%);
+}
+
+.chatQuotedMessage strong {
+  color: var(--game-teal);
+  font-size: 9px;
+}
+
+.chatQuotedMessage p {
+  display: -webkit-box;
+  margin-top: 2px;
+  overflow: hidden;
+  color: #4a6259;
+  font-size: 10px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+.chatMessageReply {
+  display: block;
+  margin: 5px 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--game-teal);
+  cursor: pointer;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 900;
+}
+
+.chatMessageReply:hover {
+  color: var(--game-coral);
+  text-decoration: underline;
+}
+
 .chatForm {
   padding: 10px 12px 9px;
   border-top: 1px solid rgb(24 58 54 / 22%);
+}
+
+.chatReplyPreview {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-left: 3px solid var(--game-coral);
+  border-radius: 5px;
+  background: #e8f0df;
+}
+
+.chatReplyPreview>div {
+  min-width: 0;
+  flex: 1;
+}
+
+.chatReplyPreview strong {
+  display: block;
+  color: var(--game-teal);
+  font-size: 9px;
+}
+
+.chatReplyPreview p {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: #4a6259;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chatReplyCancel {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid rgb(24 58 54 / 28%);
+  border-radius: 6px;
+  background: var(--game-cream);
+  color: var(--game-ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 17px;
+  line-height: 1;
 }
 
 .chatInputLabel {
@@ -846,6 +938,8 @@
 .chatToggle:focus-visible,
 .chatClose:focus-visible,
 .chatSend:focus-visible,
+.chatMessageReply:focus-visible,
+.chatReplyCancel:focus-visible,
 .chatQuickPings button:focus-visible {
   outline: 3px solid var(--game-coral);
   outline-offset: 2px;

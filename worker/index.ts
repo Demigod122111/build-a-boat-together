@@ -846,7 +846,7 @@ export class Room extends DurableObject<Env> {
         this.sendRoomError(
           socket,
           attachment,
-          `Chat messages must be ${MAX_CHAT_MESSAGE_LENGTH} characters or fewer.`,
+          "Chat message or reply target is invalid.",
         );
         return;
       }
@@ -854,6 +854,7 @@ export class Room extends DurableObject<Env> {
         socket,
         attachment,
         payload.data.message,
+        payload.data.replyToId,
       );
       return;
     }
@@ -2985,21 +2986,11 @@ export class Room extends DurableObject<Env> {
     const boat = await this.getBoatState();
     const installed = boat.components[recipe.category];
     if (installed) {
-      const installedQuality =
-        BOAT_COMPONENT_RECIPES[installed.recipeId].quality;
       if (installed.recipeId === recipeId) {
         this.sendRoomError(
           socket,
           attachment,
           "That boat component is already installed.",
-        );
-        return;
-      }
-      if (installedQuality >= recipe.quality) {
-        this.sendRoomError(
-          socket,
-          attachment,
-          "The boat already has an equal or better component in that category.",
         );
         return;
       }
@@ -3060,7 +3051,9 @@ export class Room extends DurableObject<Env> {
     await this.broadcastRoomState();
     this.broadcastGameActionResult(
       attachment.roomId,
-      `${player.name} installed ${recipe.name} on the crew's boat.`,
+      installed
+        ? `${player.name} replaced ${BOAT_COMPONENT_RECIPES[installed.recipeId].name} with ${recipe.name}; materials from the old part were returned.`
+        : `${player.name} installed ${recipe.name} on the crew's boat.`,
     );
   }
 
@@ -3133,6 +3126,7 @@ export class Room extends DurableObject<Env> {
     socket: WebSocket,
     attachment: ConnectionAttachment,
     rawMessage: string,
+    replyToId?: string,
   ): Promise<void> {
     const player = await this.getStartedPlayer(socket, attachment, true);
     if (!player) {
@@ -3150,7 +3144,7 @@ export class Room extends DurableObject<Env> {
 
     const sentAt = Date.now();
     const rateLimitKey = `chatRate:${player.clientId}`;
-    const storedMessage = await this.ctx.storage.transaction(async (transaction) => {
+    const sendResult = await this.ctx.storage.transaction(async (transaction) => {
       const savedRate = await transaction.get<unknown>(rateLimitKey);
       if (savedRate !== undefined && !isChatTimestampList(savedRate)) {
         throw new Error("Stored chat rate limit is invalid.");
@@ -3159,12 +3153,20 @@ export class Room extends DurableObject<Env> {
         (timestamp) => sentAt - timestamp < CHAT_RATE_WINDOW_MS,
       );
       if (recentTimestamps.length >= CHAT_RATE_LIMIT) {
-        return null;
+        return { status: "rate_limited" } as const;
       }
 
       const savedHistory = await transaction.get<unknown>(CHAT_STORAGE_KEY);
       if (savedHistory !== undefined && !isChatMessageHistory(savedHistory)) {
         throw new Error("Stored room chat history is invalid.");
+      }
+
+      const history = savedHistory ?? [];
+      const repliedMessage = replyToId
+        ? history.find((entry) => entry.id === replyToId)
+        : undefined;
+      if (replyToId && !repliedMessage) {
+        return { status: "reply_not_found" } as const;
       }
 
       const chatMessage: ChatMessage = {
@@ -3173,21 +3175,37 @@ export class Room extends DurableObject<Env> {
         playerName: player.name,
         message,
         sentAt,
+        ...(repliedMessage
+          ? {
+              replyTo: {
+                id: repliedMessage.id,
+                playerName: repliedMessage.playerName,
+                message: repliedMessage.message,
+              },
+            }
+          : {}),
       };
-      const history = savedHistory ?? [];
       await transaction.put(CHAT_STORAGE_KEY, [
         ...history.slice(-(MAX_CHAT_HISTORY_MESSAGES - 1)),
         chatMessage,
       ]);
       await transaction.put(rateLimitKey, [...recentTimestamps, sentAt]);
-      return chatMessage;
+      return { status: "sent", message: chatMessage } as const;
     });
 
-    if (!storedMessage) {
+    if (sendResult.status === "rate_limited") {
       this.sendRoomError(
         socket,
         attachment,
         "You're sending messages too quickly. Try again in a moment.",
+      );
+      return;
+    }
+    if (sendResult.status === "reply_not_found") {
+      this.sendRoomError(
+        socket,
+        attachment,
+        "That chat message is no longer available to reply to.",
       );
       return;
     }
@@ -4631,14 +4649,22 @@ function isBoatRemoveCommand(
 
 function isChatSendCommand(
   value: unknown,
-): value is { type: "chat_send"; message: string } {
+): value is {
+  type: "chat_send";
+  message: string;
+  replyToId?: string;
+} {
   return (
     typeof value === "object" &&
     value !== null &&
     hasMessageType(value, "chat_send") &&
     "message" in value &&
     typeof value.message === "string" &&
-    Array.from(value.message).length <= MAX_CHAT_MESSAGE_LENGTH
+    Array.from(value.message).length <= MAX_CHAT_MESSAGE_LENGTH &&
+    (!("replyToId" in value) ||
+      (typeof value.replyToId === "string" &&
+        value.replyToId.length > 0 &&
+        value.replyToId.length <= 128))
   );
 }
 

@@ -10,6 +10,7 @@ import {
   type IslandLocationId,
 } from "./island-locations";
 import {
+  BOAT_COMPONENT_CATEGORIES,
   isBoatState,
   type BoatComponentCategory,
   type BoatComponentRecipeId,
@@ -230,12 +231,19 @@ export interface RoomGameState {
   launchResult?: LaunchResult;
 }
 
+export interface ChatMessageReply {
+  id: string;
+  playerName: string;
+  message: string;
+}
+
 export interface ChatMessage {
   id: string;
   clientId: string;
   playerName: string;
   message: string;
   sentAt: number;
+  replyTo?: ChatMessageReply;
 }
 
 export interface VoteKickState {
@@ -298,7 +306,7 @@ export type RoomCommand =
   | { type: "inventory_craft"; recipeId: InventoryRecipeId }
   | { type: "boat_install"; recipeId: BoatComponentRecipeId }
   | { type: "boat_remove"; category: BoatComponentCategory }
-  | { type: "chat_send"; message: string }
+  | { type: "chat_send"; message: string; replyToId?: string }
   | { type: "vote_kick"; targetClientId: string }
   | { type: "host_kick"; targetClientId: string }
   | { type: "host_ban"; targetClientId: string };
@@ -543,6 +551,22 @@ function isVoteKickState(value: unknown): value is VoteKickState {
   );
 }
 
+function isChatMessageReply(value: unknown): value is ChatMessageReply {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    value.id.length <= 128 &&
+    typeof value.playerName === "string" &&
+    value.playerName.length > 0 &&
+    normalizePlayerName(value.playerName) === value.playerName &&
+    typeof value.message === "string" &&
+    value.message.length > 0 &&
+    Array.from(value.message).length <= MAX_CHAT_MESSAGE_LENGTH &&
+    value.message.trim() === value.message
+  );
+}
+
 export function isChatMessage(value: unknown): value is ChatMessage {
   return (
     isRecord(value) &&
@@ -559,7 +583,8 @@ export function isChatMessage(value: unknown): value is ChatMessage {
     value.message.length > 0 &&
     Array.from(value.message).length <= MAX_CHAT_MESSAGE_LENGTH &&
     value.message.trim() === value.message &&
-    isUnsignedInteger(value.sentAt)
+    isUnsignedInteger(value.sentAt) &&
+    (value.replyTo === undefined || isChatMessageReply(value.replyTo))
   );
 }
 
@@ -900,7 +925,7 @@ export function isLaunchResult(value: unknown): value is LaunchResult {
     ) &&
     "installedComponents" in value &&
     Array.isArray(value.installedComponents) &&
-    value.installedComponents.length <= 3 &&
+    value.installedComponents.length <= BOAT_COMPONENT_CATEGORIES.length &&
     value.installedComponents.every(
       (name) => typeof name === "string" && name.length <= 100,
     ) &&

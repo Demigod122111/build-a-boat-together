@@ -282,7 +282,7 @@ export default function IslandGame({
   onCraftRecipe: (recipeId: InventoryRecipeId) => void;
   onInstallBoatComponent: (recipeId: BoatComponentRecipeId) => void;
   onRemoveBoatComponent: (category: BoatComponentCategory) => void;
-  onSendChatMessage: (message: string) => void;
+  onSendChatMessage: (message: string, replyToId?: string) => void;
   onLaunchVote: () => void;
   onRematch: () => void;
   onModeratePlayer: (
@@ -302,6 +302,11 @@ export default function IslandGame({
   const chatTriggerRef = useRef<HTMLButtonElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatMessageListRef = useRef<HTMLDivElement>(null);
+  const chatTouchStartRef = useRef<{
+    messageId: string;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
   const chatScrollTopRef = useRef(0);
   const chatWasOpenRef = useRef(false);
   const settingsSnapshot = useSyncExternalStore(
@@ -361,6 +366,7 @@ export default function IslandGame({
   const [crewBoardOpen, setCrewBoardOpen] = useState(false);
   const [inventoryTab, setInventoryTab] = useState<"pack" | "recipes">("pack");
   const [chatDraft, setChatDraft] = useState("");
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
   const [readChatMessageIds, setReadChatMessageIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -376,6 +382,91 @@ export default function IslandGame({
           message.clientId !== clientId &&
           !readChatMessageIds.has(message.id),
       ).length;
+  const chatMessageElements = chatMessages.map((message) => {
+    const sentAt = new Date(message.sentAt);
+    return (
+      <article
+        className={styles.chatMessage}
+        data-chat-message-id={message.id}
+        data-own={message.clientId === clientId}
+        key={message.id}
+        onTouchStart={(event) => {
+          if (event.touches.length !== 1) {
+            chatTouchStartRef.current = null;
+            return;
+          }
+          const touch = event.touches[0];
+          if (touch) {
+            chatTouchStartRef.current = {
+              messageId: message.id,
+              clientX: touch.clientX,
+              clientY: touch.clientY,
+            };
+          }
+        }}
+        onTouchEnd={(event) => {
+          const start = chatTouchStartRef.current;
+          chatTouchStartRef.current = null;
+          const touch = event.changedTouches[0];
+          if (!start || start.messageId !== message.id || !touch) {
+            return;
+          }
+          const deltaX = touch.clientX - start.clientX;
+          const deltaY = touch.clientY - start.clientY;
+          if (
+            Math.abs(deltaX) >= 56 &&
+            Math.abs(deltaX) > Math.abs(deltaY) * 1.25
+          ) {
+            setReplyingTo(message);
+          }
+        }}
+        onTouchCancel={() => {
+          chatTouchStartRef.current = null;
+        }}
+      >
+        <div className={styles.chatMessageMeta}>
+          <span>{message.playerName}</span>
+          <time dateTime={sentAt.toISOString()}>
+            {sentAt.toLocaleTimeString([], {
+              hour: "numeric",
+              minute: "2-digit",
+            })}
+          </time>
+        </div>
+        {message.replyTo && (
+          <div className={styles.chatQuotedMessage}>
+            <strong>{message.replyTo.playerName}</strong>
+            <p>{message.replyTo.message}</p>
+          </div>
+        )}
+        <p>{message.message}</p>
+        <button
+          aria-label={`Reply to message from ${message.playerName}`}
+          className={styles.chatMessageReply}
+          onClick={() => setReplyingTo(message)}
+          type="button"
+        >
+          Reply
+        </button>
+      </article>
+    );
+  });
+  const chatReplyPreview = replyingTo && (
+    <div className={styles.chatReplyPreview}>
+      <div>
+        <strong>Replying to {replyingTo.playerName}</strong>
+        <p>{replyingTo.message}</p>
+      </div>
+      <button
+        aria-label="Cancel reply"
+        className={styles.chatReplyCancel}
+        onClick={() => setReplyingTo(null)}
+        type="button"
+      >
+        ×
+      </button>
+    </div>
+  );
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [selectedInventorySlot, setSelectedInventorySlot] = useState<number | null>(
     0,
@@ -1609,28 +1700,7 @@ export default function IslandGame({
                       No messages yet. Send the first signal to your crew.
                     </p>
                   ) : (
-                    chatMessages.map((message) => {
-                      const sentAt = new Date(message.sentAt);
-                      return (
-                        <article
-                          className={styles.chatMessage}
-                          data-chat-message-id={message.id}
-                          data-own={message.clientId === clientId}
-                          key={message.id}
-                        >
-                          <div className={styles.chatMessageMeta}>
-                            <span>{message.playerName}</span>
-                            <time dateTime={sentAt.toISOString()}>
-                              {sentAt.toLocaleTimeString([], {
-                                hour: "numeric",
-                                minute: "2-digit",
-                              })}
-                            </time>
-                          </div>
-                          <p>{message.message}</p>
-                        </article>
-                      );
-                    })
+                    chatMessageElements
                   )}
                   <div ref={chatEndRef} />
                 </div>
@@ -1642,10 +1712,12 @@ export default function IslandGame({
                     if (message.length === 0) {
                       return;
                     }
-                    onSendChatMessage(message);
+                    onSendChatMessage(message, replyingTo?.id);
                     setChatDraft("");
+                    setReplyingTo(null);
                   }}
                 >
+                  {chatReplyPreview}
                   <label className={styles.chatInputLabel} htmlFor="crew-chat-input">
                     Message your crew
                   </label>
@@ -2705,28 +2777,7 @@ export default function IslandGame({
                     No messages yet. Send the first signal to your crew.
                   </p>
                 ) : (
-                  chatMessages.map((message) => {
-                    const sentAt = new Date(message.sentAt);
-                    return (
-                      <article
-                        className={styles.chatMessage}
-                        data-chat-message-id={message.id}
-                        data-own={message.clientId === clientId}
-                        key={message.id}
-                      >
-                        <div className={styles.chatMessageMeta}>
-                          <span>{message.playerName}</span>
-                          <time dateTime={sentAt.toISOString()}>
-                            {sentAt.toLocaleTimeString([], {
-                              hour: "numeric",
-                              minute: "2-digit",
-                            })}
-                          </time>
-                        </div>
-                        <p>{message.message}</p>
-                      </article>
-                    );
-                  })
+                  chatMessageElements
                 )}
                 <div ref={chatEndRef} />
               </div>
@@ -2738,10 +2789,12 @@ export default function IslandGame({
                   if (message.length === 0) {
                     return;
                   }
-                  onSendChatMessage(message);
+                  onSendChatMessage(message, replyingTo?.id);
                   setChatDraft("");
+                  setReplyingTo(null);
                 }}
               >
+                {chatReplyPreview}
                 <label className={styles.chatInputLabel} htmlFor="crew-chat-input">
                   Message your crew
                 </label>
@@ -3787,7 +3840,7 @@ export default function IslandGame({
                           const recipe = BOAT_COMPONENT_RECIPES[recipeId];
                           const canReplace =
                             !installedRecipe ||
-                            recipe.quality > installedRecipe.quality;
+                            installed?.recipeId !== recipeId;
                           const canAfford =
                             inventoryAfterRefund !== null &&
                             countBoatRecipeIngredients(

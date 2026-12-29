@@ -663,8 +663,12 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
         onRemoveBoatComponent={(category) =>
           sendGameAction({ type: "boat_remove", category })
         }
-        onSendChatMessage={(message) =>
-          sendGameAction({ type: "chat_send", message })
+        onSendChatMessage={(message, replyToId) =>
+          sendGameAction({
+            type: "chat_send",
+            message,
+            ...(replyToId ? { replyToId } : {}),
+          })
         }
         onLaunchVote={() => sendGameAction({ type: "launch_vote" })}
         onRematch={() => sendGameAction({ type: "rematch" })}

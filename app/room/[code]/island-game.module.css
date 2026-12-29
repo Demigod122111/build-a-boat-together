@@ -285,6 +285,23 @@
   cursor: default;
 }
 
+.mapLocationOutOfReach .mapLocationPin {
+  border-color: #69736b;
+  background: #aeb4a8;
+  box-shadow: 1px 1px 0 rgb(24 58 54 / 45%);
+}
+
+.mapLocationOutOfReach .mapLocationPin>span:not(.locationStaminaIcon) {
+  border-color: #69736b;
+  background: #d4d8cd;
+}
+
+.mapLocationOutOfReach .mapLocationLabel {
+  border-color: #899087;
+  background: #e0e1d8;
+  color: #59625b;
+}
+
 .mapLocationLowStamina .mapLocationPin {
   border-color: #785348;
   background: #d7d0bc;

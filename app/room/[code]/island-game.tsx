@@ -1855,6 +1855,7 @@ export default function IslandGame({
           const isCurrentLocation = currentLocationId === location.id;
           const hasMermaidEncounter = mermaidEncounter?.locationId === location.id;
           const isNearbyLocation = nearbyLocationIds.has(location.id);
+          const isOutOfReach = !isCurrentLocation && !isNearbyLocation;
           const needsTravelStamina =
             !isCurrentLocation &&
             isNearbyLocation &&
@@ -1864,9 +1865,9 @@ export default function IslandGame({
             .join(", ");
           return (
             <button
-              aria-label={`${location.name}${isCurrentLocation ? ", your current location" : ""}. ${locationPlayers.length} crew members here${crewNames ? `: ${crewNames}` : ""}.${hasMermaidEncounter ? " A mermaid is waiting here." : ""}${!isCurrentLocation && !isNearbyLocation ? " Not nearby; travel through connected locations first." : needsTravelStamina ? ` Not enough stamina to travel; have ${survival.stamina}, need ${SURVIVAL_CONFIG.travelStaminaCost}.` : isCurrentLocation ? "" : " Click to travel."}`}
+              aria-label={`${location.name}${isCurrentLocation ? ", your current location" : ""}. ${locationPlayers.length} crew members here${crewNames ? `: ${crewNames}` : ""}.${hasMermaidEncounter ? " A mermaid is waiting here." : ""}${isOutOfReach ? " Not nearby; travel through connected locations first." : needsTravelStamina ? ` Not enough stamina to travel; have ${survival.stamina}, need ${SURVIVAL_CONFIG.travelStaminaCost}.` : isCurrentLocation ? "" : " Click to travel."}`}
               aria-pressed={isCurrentLocation}
-              className={`${styles.mapLocation} ${isCurrentLocation ? styles.mapLocationCurrent : ""} ${needsTravelStamina ? styles.mapLocationLowStamina : ""}`}
+              className={`${styles.mapLocation} ${isCurrentLocation ? styles.mapLocationCurrent : ""} ${isOutOfReach ? styles.mapLocationOutOfReach : ""} ${needsTravelStamina ? styles.mapLocationLowStamina : ""}`}
               disabled={
                 isCurrentLocation ||
                 !isNearbyLocation ||
@@ -1880,7 +1881,7 @@ export default function IslandGame({
                 left: `${viewportSize.width / 2 + (location.x * ISLAND_WORLD_SCALE - cameraView.x) * cameraView.zoom}px`,
                 top: `${viewportSize.height / 2 + (location.y * ISLAND_WORLD_SCALE - cameraView.y) * cameraView.zoom}px`,
               }}
-              title={`${location.name}: ${location.description}${hasMermaidEncounter ? " · A mermaid is waiting here" : ""} · ${!isCurrentLocation && !isNearbyLocation ? "Travel through connected locations to reach it" : needsTravelStamina ? `Need ${SURVIVAL_CONFIG.travelStaminaCost} stamina; you have ${survival.stamina}` : isCurrentLocation ? "Your current location" : `${SURVIVAL_CONFIG.travelStaminaCost} stamina to travel`}`}
+              title={`${location.name}: ${location.description}${hasMermaidEncounter ? " · A mermaid is waiting here" : ""} · ${isOutOfReach ? "Travel through connected locations to reach it" : needsTravelStamina ? `Need ${SURVIVAL_CONFIG.travelStaminaCost} stamina; you have ${survival.stamina}` : isCurrentLocation ? "Your current location" : `${SURVIVAL_CONFIG.travelStaminaCost} stamina to travel`}`}
               type="button"
             >
               <span className={styles.mapLocationCrew} aria-hidden="true">

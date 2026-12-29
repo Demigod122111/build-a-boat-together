@@ -2888,7 +2888,7 @@
 .gameToast {
   position: absolute;
   z-index: 15;
-  top: max(14px, calc(env(safe-area-inset-top) + 10px));
+  top: max(82px, calc(env(safe-area-inset-top) + 74px));
   left: 50%;
   display: flex;
   width: max-content;

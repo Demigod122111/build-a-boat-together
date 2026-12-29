@@ -1273,14 +1273,17 @@ export class Room extends DurableObject<Env> {
       state.players.filter((player) => player.connected).length <
       MIN_PLAYERS_TO_START
     ) {
-      await this.ctx.storage.put("gameSession", {
-        ...session,
-        started: false,
-        phase: "lobby",
-        launchVotes: [],
-        launchResult: null,
-        activeChallenges: [],
-      } satisfies StoredGameSession);
+      await this.ctx.storage.transaction(async (transaction) => {
+        await transaction.put("gameSession", {
+          ...session,
+          started: false,
+          phase: "lobby",
+          launchVotes: [],
+          launchResult: null,
+          activeChallenges: [],
+        } satisfies StoredGameSession);
+        await transaction.put(CHAT_STORAGE_KEY, []);
+      });
       await this.touchRoom();
       await this.broadcastRoomState();
       this.sendGameActionResult(
@@ -1321,6 +1324,7 @@ export class Room extends DurableObject<Env> {
       await transaction.put("gameSession", nextSession);
       await transaction.put(BOAT_STORAGE_KEY, createInitialBoatState());
       await transaction.put(LOCATION_DROPS_STORAGE_KEY, []);
+      await transaction.put(CHAT_STORAGE_KEY, []);
       if (cooldowns.size > 0) {
         await transaction.delete(Array.from(cooldowns.keys()));
       }
@@ -3133,8 +3137,13 @@ export class Room extends DurableObject<Env> {
     rawMessage: string,
     replyToId?: string,
   ): Promise<void> {
-    const player = await this.getStartedPlayer(socket, attachment, true);
+    const roomState = await this.getRoomState();
+    const player = roomState.players.find(
+      (entry) =>
+        entry.clientId === attachment.clientId && entry.connected,
+    );
     if (!player) {
+      this.sendRoomError(socket, attachment, "Reconnect to your crew before chatting.");
       return;
     }
 

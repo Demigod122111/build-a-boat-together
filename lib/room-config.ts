@@ -2,7 +2,7 @@ import type { InventoryItemId } from "./inventory";
 import type { IslandLocationId } from "./island-locations";
 
 export const MAX_PLAYERS_PER_ROOM = 3;
-export const MIN_PLAYERS_TO_START = 2;
+export const MIN_PLAYERS_TO_START = 1;
 
 export const SURVIVAL_CONFIG = {
     maxHealth: 3,

@@ -62,7 +62,6 @@ import {
   type GameSoundEffect,
 } from "@/lib/game-audio";
 import {
-  MAX_CHAT_MESSAGE_LENGTH,
   type ChatMessage,
   type PlayerActionCooldowns,
   type RoomPlayer,
@@ -85,6 +84,7 @@ import {
   isSurvivalFood,
 } from "@/lib/room-config";
 import { AvatarPortrait } from "./avatar-portrait";
+import { RoomChat, type ChatQuickPing } from "./room-chat";
 import styles from "./island-game.module.css";
 
 const MAP_WIDTH = 2400;
@@ -304,16 +304,6 @@ export default function IslandGame({
   const howToPlayTriggerRef = useRef<HTMLButtonElement>(null);
   const crewBoardTriggerRef = useRef<HTMLButtonElement>(null);
   const crewBoardCloseRef = useRef<HTMLButtonElement>(null);
-  const chatTriggerRef = useRef<HTMLButtonElement>(null);
-  const chatEndRef = useRef<HTMLDivElement>(null);
-  const chatMessageListRef = useRef<HTMLDivElement>(null);
-  const chatTouchStartRef = useRef<{
-    messageId: string;
-    clientX: number;
-    clientY: number;
-  } | null>(null);
-  const chatScrollTopRef = useRef(0);
-  const chatWasOpenRef = useRef(false);
   const settingsSnapshot = useSyncExternalStore(
     subscribeToGameSettings,
     getGameSettingsSnapshot,
@@ -360,6 +350,11 @@ export default function IslandGame({
   const locationActionsOpen = openMenu === "location-actions";
   const settingsOpen = openMenu === "settings";
   const chatOpen = openMenu === "chat";
+  const setChatOpen = useCallback((open: boolean) => {
+    setOpenMenu((current) =>
+      open ? "chat" : current === "chat" ? null : current,
+    );
+  }, []);
   const activeScavengeChallenge = game?.activeChallenges?.find(
     (challenge) => challenge.clientId === clientId,
   );
@@ -370,108 +365,6 @@ export default function IslandGame({
   const [developerMenuOpen, setDeveloperMenuOpen] = useState(false);
   const [crewBoardOpen, setCrewBoardOpen] = useState(false);
   const [inventoryTab, setInventoryTab] = useState<"pack" | "recipes">("pack");
-  const [chatDraft, setChatDraft] = useState("");
-  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
-  const [readChatMessageIds, setReadChatMessageIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const lastNotifiedChatMessageIdRef = useRef(
-    chatMessages[chatMessages.length - 1]?.id ?? null,
-  );
-  const chatNotificationPlayingRef = useRef(false);
-  const lastScrolledChatIdRef = useRef<string | null>(null);
-  const unreadChatCount = chatOpen
-    ? 0
-    : chatMessages.filter(
-        (message) =>
-          message.clientId !== clientId &&
-          !readChatMessageIds.has(message.id),
-      ).length;
-  const chatMessageElements = chatMessages.map((message) => {
-    const sentAt = new Date(message.sentAt);
-    return (
-      <article
-        className={styles.chatMessage}
-        data-chat-message-id={message.id}
-        data-own={message.clientId === clientId}
-        key={message.id}
-        onTouchStart={(event) => {
-          if (event.touches.length !== 1) {
-            chatTouchStartRef.current = null;
-            return;
-          }
-          const touch = event.touches[0];
-          if (touch) {
-            chatTouchStartRef.current = {
-              messageId: message.id,
-              clientX: touch.clientX,
-              clientY: touch.clientY,
-            };
-          }
-        }}
-        onTouchEnd={(event) => {
-          const start = chatTouchStartRef.current;
-          chatTouchStartRef.current = null;
-          const touch = event.changedTouches[0];
-          if (!start || start.messageId !== message.id || !touch) {
-            return;
-          }
-          const deltaX = touch.clientX - start.clientX;
-          const deltaY = touch.clientY - start.clientY;
-          if (
-            Math.abs(deltaX) >= 56 &&
-            Math.abs(deltaX) > Math.abs(deltaY) * 1.25
-          ) {
-            setReplyingTo(message);
-          }
-        }}
-        onTouchCancel={() => {
-          chatTouchStartRef.current = null;
-        }}
-      >
-        <div className={styles.chatMessageMeta}>
-          <span>{message.playerName}</span>
-          <time dateTime={sentAt.toISOString()}>
-            {sentAt.toLocaleTimeString([], {
-              hour: "numeric",
-              minute: "2-digit",
-            })}
-          </time>
-        </div>
-        {message.replyTo && (
-          <div className={styles.chatQuotedMessage}>
-            <strong>{message.replyTo.playerName}</strong>
-            <p>{message.replyTo.message}</p>
-          </div>
-        )}
-        <p>{message.message}</p>
-        <button
-          aria-label={`Reply to message from ${message.playerName}`}
-          className={styles.chatMessageReply}
-          onClick={() => setReplyingTo(message)}
-          type="button"
-        >
-          Reply
-        </button>
-      </article>
-    );
-  });
-  const chatReplyPreview = replyingTo && (
-    <div className={styles.chatReplyPreview}>
-      <div>
-        <strong>Replying to {replyingTo.playerName}</strong>
-        <p>{replyingTo.message}</p>
-      </div>
-      <button
-        aria-label="Cancel reply"
-        className={styles.chatReplyCancel}
-        onClick={() => setReplyingTo(null)}
-        type="button"
-      >
-        ×
-      </button>
-    </div>
-  );
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [selectedInventorySlot, setSelectedInventorySlot] = useState<number | null>(
     0,
@@ -503,49 +396,6 @@ export default function IslandGame({
     challengeResolverRef.current(challengeId);
   }, []);
 
-  const markVisibleChatMessagesAsRead = useCallback(() => {
-    const messageList = chatMessageListRef.current;
-    if (!messageList) {
-      return;
-    }
-
-    const listBounds = messageList.getBoundingClientRect();
-    const visibleMessageIds = new Set<string>();
-    for (const element of messageList.querySelectorAll<HTMLElement>(
-      "[data-chat-message-id]",
-    )) {
-      const bounds = element.getBoundingClientRect();
-      if (bounds.bottom > listBounds.top && bounds.top < listBounds.bottom) {
-        const messageId = element.dataset.chatMessageId;
-        if (messageId) {
-          visibleMessageIds.add(messageId);
-        }
-      }
-    }
-    if (visibleMessageIds.size === 0) {
-      return;
-    }
-
-    const activeMessageIds = new Set(chatMessages.map((message) => message.id));
-    setReadChatMessageIds((current) => {
-      const next = new Set<string>();
-      let changed = false;
-      for (const messageId of current) {
-        if (activeMessageIds.has(messageId)) {
-          next.add(messageId);
-        } else {
-          changed = true;
-        }
-      }
-      for (const messageId of visibleMessageIds) {
-        if (!next.has(messageId)) {
-          next.add(messageId);
-          changed = true;
-        }
-      }
-      return changed ? next : current;
-    });
-  }, [chatMessages]);
   const prefersReducedMotion = useReducedMotion();
   const reducedMotion =
     settings.motion === "reduced" ||
@@ -693,84 +543,6 @@ export default function IslandGame({
   useEffect(() => {
     reducedMotionRef.current = reducedMotion;
   }, [reducedMotion]);
-
-  useLayoutEffect(() => {
-    if (!chatOpen) {
-      chatWasOpenRef.current = false;
-      return;
-    }
-
-    if (!chatWasOpenRef.current) {
-      const messageList = chatMessageListRef.current;
-      if (messageList) {
-        messageList.scrollTop = chatScrollTopRef.current;
-      }
-      chatWasOpenRef.current = true;
-    }
-  }, [chatOpen]);
-
-  useEffect(() => {
-    if (!chatOpen) {
-      return;
-    }
-
-    const newestMessage = chatMessages[chatMessages.length - 1];
-    const newestMessageId = newestMessage?.id ?? null;
-
-    if (newestMessageId !== lastScrolledChatIdRef.current) {
-      chatEndRef.current?.scrollIntoView({
-        behavior: reducedMotion ? "auto" : "smooth",
-        block: "end",
-      });
-      lastScrolledChatIdRef.current = newestMessageId;
-    }
-    const readFrame = window.requestAnimationFrame(
-      markVisibleChatMessagesAsRead,
-    );
-    return () => window.cancelAnimationFrame(readFrame);
-  }, [
-    chatMessages,
-    chatOpen,
-    markVisibleChatMessagesAsRead,
-    reducedMotion,
-  ]);
-
-  useEffect(() => {
-    const newestMessage = chatMessages[chatMessages.length - 1];
-    const newestMessageId = newestMessage?.id ?? null;
-    const previousMessageId = lastNotifiedChatMessageIdRef.current;
-    if (newestMessageId === previousMessageId) {
-      return;
-    }
-
-    const previousIndex = previousMessageId
-      ? chatMessages.findIndex((message) => message.id === previousMessageId)
-      : -1;
-    const newMessages =
-      previousIndex >= 0
-        ? chatMessages.slice(previousIndex + 1)
-        : newestMessage
-          ? [newestMessage]
-          : [];
-    lastNotifiedChatMessageIdRef.current = newestMessageId;
-
-    if (
-      !settings.soundEffects ||
-      chatNotificationPlayingRef.current ||
-      !newMessages.some((message) => message.clientId !== clientId)
-    ) {
-      return;
-    }
-
-    chatNotificationPlayingRef.current = true;
-    void playGameSound("message", settings.effectsVolume)
-      .catch((error: unknown) => {
-        setAudioError(getAudioErrorMessage(error));
-      })
-      .finally(() => {
-        chatNotificationPlayingRef.current = false;
-      });
-  }, [chatMessages, clientId, settings.effectsVolume, settings.soundEffects]);
 
   useEffect(() => {
     if (!settings.music) {
@@ -1482,6 +1254,38 @@ export default function IslandGame({
       )
     : undefined;
   const nextObjectiveResource = nextObjectiveResourceEntry?.[0];
+  const crewChatQuickPings: ChatQuickPing[] = [
+    {
+      label: `Meet at ${currentLocation.name}`,
+      message: `Meet me at ${currentLocation.name}.`,
+    },
+    {
+      label: nextCrewObjective
+        ? `Scout ${getIslandLocation(CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].locationId).name}`
+        : "Build the boat",
+      message: nextCrewObjective
+        ? `I'm scouting ${getIslandLocation(CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].locationId).name} for ${CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].title}.`
+        : "I'm helping finish the boat.",
+    },
+    {
+      label:
+        nextCrewObjective && nextObjectiveResource
+          ? `Need ${INVENTORY_ITEMS[nextObjectiveResource].name}`
+          : "Plan next upgrade",
+      message:
+        nextCrewObjective && nextObjectiveResource
+          ? `I need ${INVENTORY_ITEMS[nextObjectiveResource].name} for ${CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].title}.`
+          : "Let's coordinate the next boat upgrade.",
+    },
+    ...(activeWorldEvent && !activeWorldEventProgress?.completed
+      ? [
+          {
+            label: "Signal event task",
+            message: `${activeWorldEvent.title} at ${getIslandLocation(activeWorldEvent.locationId).name}: scout the site and bring ${INVENTORY_ITEMS[activeWorldEvent.supportItemId].name}.`,
+          },
+        ]
+      : []),
+  ];
   const worldEventSeconds = activeWorldEvent
     ? Math.max(
         0,
@@ -1585,6 +1389,25 @@ export default function IslandGame({
 
   if (game?.phase === "finished" && game.launchResult) {
     const result = game.launchResult;
+    const endingChatQuickPings: ChatQuickPing[] = [
+      result.outcome === "failed_escape"
+        ? {
+            label: "We can try again",
+            message: "We can try again with a stronger boat next time.",
+          }
+        : {
+            label: "We made it!",
+            message: "We made it together. Great work, crew!",
+          },
+      {
+        label: "Sail another island?",
+        message: "I'm ready to sail to another island when you are.",
+      },
+      {
+        label: "Thanks, crew!",
+        message: "Thanks for sailing with me, everyone.",
+      },
+    ];
     const outcomeTitle =
       result.outcome === "safe_escape"
         ? "Safe escape"
@@ -1604,188 +1427,21 @@ export default function IslandGame({
           reducedMotion={Boolean(reducedMotion)}
           seed={layoutSeed}
         />
-        <div className={styles.endingChatControl}>
-          <button
-            aria-controls="game-chat-panel"
-            aria-expanded={chatOpen}
-            aria-label={
-              unreadChatCount > 0
-                ? `Crew chat, ${unreadChatCount} unread messages`
-                : "Crew chat"
-            }
-            className={styles.chatToggle}
-            onClick={() => {
-              if (chatOpen) {
-                markVisibleChatMessagesAsRead();
-              }
-              setOpenMenu((current) =>
-                current === "chat" ? null : "chat",
-              );
-            }}
-            ref={chatTriggerRef}
-            type="button"
-          >
-            <svg
-              aria-hidden="true"
-              fill="none"
-              height="16"
-              viewBox="0 0 20 20"
-              width="16"
-            >
-              <path
-                d="M3.5 4.5h13v9h-7l-4.5 3v-3h-1.5v-9Z"
-                stroke="currentColor"
-                strokeLinejoin="round"
-                strokeWidth="1.7"
-              />
-              <path
-                d="M6.5 7.5h7m-7 3h4"
-                stroke="currentColor"
-                strokeLinecap="round"
-                strokeWidth="1.5"
-              />
-            </svg>
-            {unreadChatCount > 0 && (
-              <span className={styles.chatUnreadBadge}>
-                {unreadChatCount > 9 ? "9+" : unreadChatCount}
-              </span>
-            )}
-          </button>
-          <AnimatePresence initial={false}>
-            {chatOpen && (
-              <motion.section
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                aria-label="Crew chat"
-                className={styles.chatPanel}
-                exit={{ opacity: 0, scale: 0.97, y: -8 }}
-                id="game-chat-panel"
-                initial={
-                  reducedMotion
-                    ? false
-                    : { opacity: 0, scale: 0.97, y: -8 }
-                }
-                role="region"
-                transition={{
-                  duration: reducedMotion ? 0 : 0.16,
-                  ease: "easeOut",
-                }}
-              >
-                <div className={styles.chatHeading}>
-                  <div>
-                    <p className={styles.chatKicker}>CREW CHANNEL</p>
-                    <h2>Island chat</h2>
-                  </div>
-                  <button
-                    aria-label="Close crew chat"
-                    className={styles.chatClose}
-                    onClick={() => {
-                      markVisibleChatMessagesAsRead();
-                      setOpenMenu(null);
-                      chatTriggerRef.current?.focus();
-                    }}
-                    type="button"
-                  >
-                    ×
-                  </button>
-                </div>
-                <div
-                  aria-label="Chat messages"
-                  aria-live="polite"
-                  aria-relevant="additions text"
-                  className={styles.chatMessageList}
-                  onScroll={(event) => {
-                    chatScrollTopRef.current = event.currentTarget.scrollTop;
-                    markVisibleChatMessagesAsRead();
-                  }}
-                  ref={chatMessageListRef}
-                  role="log"
-                >
-                  {chatMessages.length === 0 ? (
-                    <p className={styles.chatEmpty}>
-                      No messages yet. Send the first signal to your crew.
-                    </p>
-                  ) : (
-                    chatMessageElements
-                  )}
-                  <div ref={chatEndRef} />
-                </div>
-                <form
-                  className={styles.chatForm}
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const message = chatDraft.trim();
-                    if (message.length === 0) {
-                      return;
-                    }
-                    onSendChatMessage(message, replyingTo?.id);
-                    setChatDraft("");
-                    setReplyingTo(null);
-                  }}
-                >
-                  {chatReplyPreview}
-                  <label className={styles.chatInputLabel} htmlFor="crew-chat-input">
-                    Message your crew
-                  </label>
-                  <div className={styles.chatComposer}>
-                    <textarea
-                      id="crew-chat-input"
-                      maxLength={MAX_CHAT_MESSAGE_LENGTH}
-                      onChange={(event) =>
-                        setChatDraft(event.currentTarget.value)
-                      }
-                      onKeyDown={(event) => {
-                        if (
-                          event.key === "Enter" &&
-                          !event.shiftKey &&
-                          !event.nativeEvent.isComposing
-                        ) {
-                          event.preventDefault();
-                          event.currentTarget.form?.requestSubmit();
-                        }
-                      }}
-                      placeholder="Share a plan..."
-                      rows={2}
-                      value={chatDraft}
-                    />
-                    <button
-                      aria-label="Send message"
-                      className={styles.chatSend}
-                      disabled={chatDraft.trim().length === 0}
-                      type="submit"
-                    >
-                      <svg
-                        aria-hidden="true"
-                        fill="none"
-                        height="17"
-                        viewBox="0 0 18 18"
-                        width="17"
-                      >
-                        <path
-                          d="m3 8.8 11.6-5.1-3.1 11.4-2.2-4.1L3 8.8Z"
-                          stroke="currentColor"
-                          strokeLinejoin="round"
-                          strokeWidth="1.5"
-                        />
-                        <path
-                          d="m9.3 11 5.3-7.3"
-                          stroke="currentColor"
-                          strokeLinecap="round"
-                          strokeWidth="1.5"
-                        />
-                      </svg>
-                    </button>
-                  </div>
-                  <div className={styles.chatComposerFooter}>
-                    <span>Enter sends · Shift+Enter for a new line</span>
-                    <span>
-                      {chatDraft.length}/{MAX_CHAT_MESSAGE_LENGTH}
-                    </span>
-                  </div>
-                </form>
-              </motion.section>
-            )}
-          </AnimatePresence>
-        </div>
+        <RoomChat
+          clientId={clientId}
+          messages={chatMessages}
+          onOpenChange={setChatOpen}
+          onNotificationSoundError={(error) =>
+            setAudioError(getAudioErrorMessage(error))
+          }
+          onSendMessage={onSendChatMessage}
+          open={chatOpen}
+          placement="ending"
+          quickPings={endingChatQuickPings}
+          reducedMotion={Boolean(reducedMotion)}
+          soundEffectsEnabled={settings.soundEffects}
+          soundEffectsVolume={settings.effectsVolume}
+        />
         <section aria-labelledby="ending-title" className={styles.endingCard}>
           <span className={styles.endingKicker}>THE CREW&apos;S STORY · {roomCode}</span>
           <h1 id="ending-title">{outcomeTitle}</h1>
@@ -2368,52 +2024,21 @@ export default function IslandGame({
                 </motion.section>
               )}
             </AnimatePresence>
-            <button
-              aria-controls="game-chat-panel"
-              aria-expanded={chatOpen}
-              aria-label={
-                unreadChatCount > 0
-                  ? `Crew chat, ${unreadChatCount} unread messages`
-                  : "Crew chat"
+            <RoomChat
+              clientId={clientId}
+              messages={chatMessages}
+              onOpenChange={setChatOpen}
+              onNotificationSoundError={(error) =>
+                setAudioError(getAudioErrorMessage(error))
               }
-              className={styles.chatToggle}
-              onClick={() => {
-                if (chatOpen) {
-                  markVisibleChatMessagesAsRead();
-                }
-                setOpenMenu((current) =>
-                  current === "chat" ? null : "chat",
-                );
-              }}
-              ref={chatTriggerRef}
-              type="button"
-            >
-              <svg
-                aria-hidden="true"
-                fill="none"
-                height="16"
-                viewBox="0 0 20 20"
-                width="16"
-              >
-                <path
-                  d="M3.5 4.5h13v9h-7l-4.5 3v-3h-1.5v-9Z"
-                  stroke="currentColor"
-                  strokeLinejoin="round"
-                  strokeWidth="1.7"
-                />
-                <path
-                  d="M6.5 7.5h7m-7 3h4"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeWidth="1.5"
-                />
-              </svg>
-              {unreadChatCount > 0 && (
-                <span className={styles.chatUnreadBadge}>
-                  {unreadChatCount > 9 ? "9+" : unreadChatCount}
-                </span>
-              )}
-            </button>
+              onSendMessage={onSendChatMessage}
+              open={chatOpen}
+              placement="game"
+              quickPings={crewChatQuickPings}
+              reducedMotion={Boolean(reducedMotion)}
+              soundEffectsEnabled={settings.soundEffects}
+              soundEffectsVolume={settings.effectsVolume}
+            />
           </div>
         </div>
         <div className={styles.survivalPanel}>
@@ -2675,191 +2300,6 @@ export default function IslandGame({
             )}
           </AnimatePresence>
         </div>
-        <AnimatePresence initial={false}>
-          {chatOpen && (
-            <motion.section
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              aria-label="Crew chat"
-              className={styles.chatPanel}
-              exit={{ opacity: 0, scale: 0.97, y: -8 }}
-              id="game-chat-panel"
-              initial={
-                reducedMotion
-                  ? false
-                  : { opacity: 0, scale: 0.97, y: -8 }
-              }
-              role="region"
-              transition={{
-                duration: reducedMotion ? 0 : 0.16,
-                ease: "easeOut",
-              }}
-            >
-              <div className={styles.chatHeading}>
-                <div>
-                  <p className={styles.chatKicker}>CREW CHANNEL</p>
-                  <h2>Island chat</h2>
-                </div>
-                <button
-                  aria-label="Close crew chat"
-                  className={styles.chatClose}
-                  onClick={() => {
-                    markVisibleChatMessagesAsRead();
-                    setOpenMenu(null);
-                    chatTriggerRef.current?.focus();
-                  }}
-                  type="button"
-                >
-                  ×
-                </button>
-              </div>
-              <div
-                aria-label="Quick crew signals"
-                className={styles.chatQuickPings}
-              >
-                <button
-                  onClick={() =>
-                    onSendChatMessage(`Meet me at ${currentLocation.name}.`)
-                  }
-                  type="button"
-                >
-                  Meet at {currentLocation.name}
-                </button>
-                <button
-                  onClick={() =>
-                    onSendChatMessage(
-                      nextCrewObjective
-                        ? `I'm scouting ${getIslandLocation(CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].locationId).name} for ${CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].title}.`
-                        : "I'm helping finish the boat.",
-                    )
-                  }
-                  type="button"
-                >
-                  {nextCrewObjective
-                    ? `Scout ${getIslandLocation(CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].locationId).name}`
-                    : "Build the boat"}
-                </button>
-                <button
-                  onClick={() =>
-                    onSendChatMessage(
-                      nextCrewObjective && nextObjectiveResource
-                        ? `I need ${INVENTORY_ITEMS[nextObjectiveResource].name} for ${CREW_OBJECTIVE_DEFINITIONS[nextCrewObjective.id].title}.`
-                        : "Let's coordinate the next boat upgrade.",
-                    )
-                  }
-                  type="button"
-                >
-                  {nextCrewObjective && nextObjectiveResource
-                    ? `Need ${INVENTORY_ITEMS[nextObjectiveResource].name}`
-                    : "Plan next upgrade"}
-                </button>
-                {activeWorldEvent && !activeWorldEventProgress?.completed && (
-                    <button
-                      onClick={() =>
-                        onSendChatMessage(
-                          `${activeWorldEvent.title} at ${getIslandLocation(activeWorldEvent.locationId).name}: scout the site and bring ${INVENTORY_ITEMS[activeWorldEvent.supportItemId].name}.`,
-                        )
-                      }
-                      type="button"
-                    >
-                      Signal event task
-                    </button>
-                )}
-              </div>
-              <div
-                aria-label="Chat messages"
-                aria-live="polite"
-                aria-relevant="additions text"
-                className={styles.chatMessageList}
-                onScroll={(event) => {
-                  chatScrollTopRef.current = event.currentTarget.scrollTop;
-                  markVisibleChatMessagesAsRead();
-                }}
-                ref={chatMessageListRef}
-                role="log"
-              >
-                {chatMessages.length === 0 ? (
-                  <p className={styles.chatEmpty}>
-                    No messages yet. Send the first signal to your crew.
-                  </p>
-                ) : (
-                  chatMessageElements
-                )}
-                <div ref={chatEndRef} />
-              </div>
-              <form
-                className={styles.chatForm}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const message = chatDraft.trim();
-                  if (message.length === 0) {
-                    return;
-                  }
-                  onSendChatMessage(message, replyingTo?.id);
-                  setChatDraft("");
-                  setReplyingTo(null);
-                }}
-              >
-                {chatReplyPreview}
-                <label className={styles.chatInputLabel} htmlFor="crew-chat-input">
-                  Message your crew
-                </label>
-                <div className={styles.chatComposer}>
-                  <textarea
-                    id="crew-chat-input"
-                    maxLength={MAX_CHAT_MESSAGE_LENGTH}
-                    onChange={(event) => setChatDraft(event.currentTarget.value)}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "Enter" &&
-                        !event.shiftKey &&
-                        !event.nativeEvent.isComposing
-                      ) {
-                        event.preventDefault();
-                        event.currentTarget.form?.requestSubmit();
-                      }
-                    }}
-                    placeholder="Share a plan..."
-                    rows={2}
-                    value={chatDraft}
-                  />
-                  <button
-                    aria-label="Send message"
-                    className={styles.chatSend}
-                    disabled={chatDraft.trim().length === 0}
-                    type="submit"
-                  >
-                    <svg
-                      aria-hidden="true"
-                      fill="none"
-                      height="17"
-                      viewBox="0 0 18 18"
-                      width="17"
-                    >
-                      <path
-                        d="m3 8.8 11.6-5.1-3.1 11.4-2.2-4.1L3 8.8Z"
-                        stroke="currentColor"
-                        strokeLinejoin="round"
-                        strokeWidth="1.5"
-                      />
-                      <path
-                        d="m9.3 11 5.3-7.3"
-                        stroke="currentColor"
-                        strokeLinecap="round"
-                        strokeWidth="1.5"
-                      />
-                    </svg>
-                  </button>
-                </div>
-                <div className={styles.chatComposerFooter}>
-                  <span>Enter sends · Shift+Enter for a new line</span>
-                  <span>
-                    {chatDraft.length}/{MAX_CHAT_MESSAGE_LENGTH}
-                  </span>
-                </div>
-              </form>
-            </motion.section>
-          )}
-        </AnimatePresence>
       </header>
 
       {activeWorldEvent &&

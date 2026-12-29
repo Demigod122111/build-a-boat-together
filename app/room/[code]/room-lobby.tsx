@@ -36,6 +36,7 @@ import {
 } from "@/lib/room-session";
 import IslandGame from "./island-game";
 import { AvatarPortrait } from "./avatar-portrait";
+import { RoomChat, type ChatQuickPing } from "./room-chat";
 import {
   DEFAULT_PLAYER_NAME,
   DEFAULT_PLAYER_AVATAR,
@@ -69,6 +70,16 @@ const PROFILE_LOADING = "__profile_loading__";
 const PROFILE_STORAGE_ERROR = "__profile_storage_error__";
 const PROFILE_EMPTY = "__profile_empty__";
 const ROOM_NOT_FOUND_MESSAGE = "Room not found or expired";
+const LOBBY_CHAT_QUICK_PINGS: ChatQuickPing[] = [
+  {
+    label: "Ready to sail",
+    message: "I'm ready when the crew is.",
+  },
+  {
+    label: "Plan the build",
+    message: "What should we build first?",
+  },
+];
 
 type ConnectionStatus = "idle" | "connected" | "disconnected";
 type RecoveryPhase = "idle" | "rejoining" | "creating";
@@ -1075,6 +1086,23 @@ export default function RoomLobby({ roomCode }: { roomCode: string }) {
               The host can start with at least {MIN_PLAYERS_TO_START} players.
             </p>
           </aside>
+          {roomState && connectedClientId && (
+            <RoomChat
+              canSend={connectionStatus === "connected"}
+              clientId={connectedClientId}
+              messages={roomState.chatMessages ?? []}
+              onSendMessage={(message, replyToId) =>
+                sendGameAction({
+                  type: "chat_send",
+                  message,
+                  ...(replyToId ? { replyToId } : {}),
+                })
+              }
+              placement="lobby"
+              quickPings={LOBBY_CHAT_QUICK_PINGS}
+              unavailableMessage="Reconnect to send a message."
+            />
+          )}
         </div>
       </div>
       {profile &&

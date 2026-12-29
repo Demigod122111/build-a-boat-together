@@ -49,6 +49,11 @@ import {
   type IslandLocationId,
 } from "@/lib/island-locations";
 import {
+  FISHING_LOOT,
+  LOCATION_SEARCH_LOOT,
+  type WeightedLoot,
+} from "@/lib/location-loot";
+import {
   playGameSound,
   setGameEffectsVolume,
   setGameMusicEnabled,
@@ -5399,6 +5404,55 @@ function HowToPlayModal({
             </ul>
           </section>
 
+          <section
+            className={`${styles.howToPlaySection} ${styles.howToPlayLocationGuide}`}
+          >
+            <h3>Scout the island</h3>
+            <p className={styles.howToPlayLocationHint}>
+              Search finds are listed from most likely to least likely; the
+              last few may take a bit of luck. Bring a fishing rod to
+              freshwater and water-side spots.
+            </p>
+            <div className={styles.howToPlayTableScroller}>
+              <table
+                aria-label="Possible search and fishing finds at each island location"
+                className={styles.howToPlayLootTable}
+              >
+                <thead>
+                  <tr>
+                    <th scope="col">Location</th>
+                    <th scope="col">Search</th>
+                    <th scope="col">Fishing</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ISLAND_LOCATIONS.map((location) => {
+                    const canFish = location.features.some(
+                      (feature) =>
+                        feature === "water" || feature === "freshwater",
+                    );
+
+                    return (
+                      <tr key={location.id}>
+                        <th scope="row">{location.name}</th>
+                        <td>
+                          {describeWeightedLoot(
+                            LOCATION_SEARCH_LOOT[location.id],
+                          )}
+                        </td>
+                        <td>
+                          {canFish
+                            ? describeWeightedLoot(FISHING_LOOT)
+                            : "Not available"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
           <section className={styles.howToPlaySection}>
             <h3>Stay alive</h3>
             <ul>
@@ -5483,6 +5537,33 @@ function HowToPlayModal({
       </section>
     </motion.div>
   );
+}
+
+function describeWeightedLoot(loot: readonly WeightedLoot[]): string {
+  const sortedLoot = [...loot].sort(
+    (first, second) => second.weight - first.weight,
+  );
+  const strongestFind = sortedLoot[0];
+  if (!strongestFind) {
+    throw new Error("Location loot must include at least one item.");
+  }
+
+  const likelyFinds = sortedLoot.filter(
+    (entry) => entry.weight >= strongestFind.weight * 0.25,
+  );
+  const luckyFinds = sortedLoot.filter(
+    (entry) => entry.weight < strongestFind.weight * 0.25,
+  );
+  const likelyNames = likelyFinds.map(
+    (entry) => INVENTORY_ITEMS[entry.itemId].name,
+  );
+  const luckyNames = luckyFinds.map(
+    (entry) => INVENTORY_ITEMS[entry.itemId].name,
+  );
+
+  return luckyNames.length > 0
+    ? `${likelyNames.join(", ")}, and maybe ${luckyNames.join(", ")}`
+    : likelyNames.join(", ");
 }
 
 const LAUNCH_CUTSCENE_DURATION_MS = 8_500;

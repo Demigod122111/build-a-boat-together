@@ -5355,6 +5355,55 @@
   color: var(--game-coral);
 }
 
+.howToPlayLocationGuide {
+  grid-column: 1 / -1;
+}
+
+.howToPlayLocationHint {
+  margin: 7px 0 0;
+  color: #46564c;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.howToPlayTableScroller {
+  margin-top: 9px;
+  overflow-x: auto;
+}
+
+.howToPlayLootTable {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--game-ink);
+  font-size: 10px;
+  line-height: 1.4;
+  table-layout: fixed;
+  text-align: left;
+}
+
+.howToPlayLootTable th,
+.howToPlayLootTable td {
+  padding: 6px 7px;
+  border-bottom: 1px solid rgb(24 58 54 / 16%);
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.howToPlayLootTable thead th {
+  position: sticky;
+  top: 0;
+  background: #d8e5d0;
+  font-weight: 950;
+}
+
+.howToPlayLootTable th:first-child {
+  width: 23%;
+}
+
+.howToPlayLootTable tbody th {
+  font-weight: 850;
+}
+
 .howToPlayFooter {
   display: flex;
   justify-content: flex-end;

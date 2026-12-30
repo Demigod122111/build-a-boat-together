@@ -18,6 +18,8 @@ export const metadata: Metadata = {
   },
   description: SITE_DESCRIPTION,
   applicationName: "Zosenshiyo",
+  creator: "Demigod122111",
+  publisher: "Demigod122111",
   category: "games",
   alternates: {
     canonical: "/",
